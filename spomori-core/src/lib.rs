@@ -6,6 +6,7 @@ pub mod engine;
 pub mod error;
 pub mod importer;
 pub mod integrations;
+pub mod lan_sync;
 pub mod library;
 pub mod lyrics;
 pub mod matcher;

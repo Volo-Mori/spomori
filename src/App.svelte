@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { Home, Search, Heart, BarChart3 } from "lucide-svelte";
   import CachedImage from "./lib/components/common/CachedImage.svelte";
   import ToastHost from "./lib/components/common/ToastHost.svelte";
   import PlayerBar from "./lib/components/layout/PlayerBar.svelte";
@@ -176,6 +177,42 @@
 
   <!-- Persistent Bottom Now Playing Bar -->
   <PlayerBar />
+
+  <!-- Mobile Bottom Navigation Bar (< 768px, safe-area inset aware, >= 44px touch targets) -->
+  <nav
+    class="flex md:hidden items-center justify-around bg-[#0b0b0e] border-t border-white/[0.08] px-2 pt-1.5"
+    style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom));"
+    aria-label="Mobile Navigation"
+  >
+    <button
+      onclick={() => navigate({ view: "home" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'home' ? 'text-white' : 'text-white/55'}"
+    >
+      <Home class="w-5 h-5" />
+      <span>Home</span>
+    </button>
+    <button
+      onclick={() => navigate({ view: "search" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'search' ? 'text-white' : 'text-white/55'}"
+    >
+      <Search class="w-5 h-5" />
+      <span>Search</span>
+    </button>
+    <button
+      onclick={() => navigate({ view: "liked" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'liked' ? 'text-white' : 'text-white/55'}"
+    >
+      <Heart class="w-5 h-5" />
+      <span>Library</span>
+    </button>
+    <button
+      onclick={() => navigate({ view: "wrapped" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'wrapped' ? 'text-white' : 'text-white/55'}"
+    >
+      <BarChart3 class="w-5 h-5" />
+      <span>Wrapped</span>
+    </button>
+  </nav>
 
   <!-- Modals & Toasts -->
   <QuickJumpModal />

@@ -10,13 +10,14 @@ mod webview_mem;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use spomori_core::SpomoriRuntime;
 use tauri::{Manager, WindowEvent};
 
 use discord_rpc::DiscordRpc;
 use media_controls::SystemMediaControls;
-use secure_store::KeyringSecureStore;
+use secure_store::PlatformSecureStore;
 use state::{spawn_event_bridge, spawn_spectrum_bridge, AppState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -37,7 +38,7 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_default().join("Spomori"));
 
-            let secure_store = Arc::new(KeyringSecureStore);
+            let secure_store = Arc::new(PlatformSecureStore::new(&data_dir));
             let media_controls = Arc::new(SystemMediaControls::default());
             let rt_handle = tauri::async_runtime::handle().inner().clone();
 
@@ -49,7 +50,8 @@ pub fn run() {
             )
             .expect("failed to initialize SpomoriRuntime");
 
-            // Attach Windows SMTC using main window HWND
+            // Attach Windows SMTC using main window HWND (desktop only)
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(win) = app.get_webview_window("main") {
                 let hwnd = win.window_handle().ok().and_then(|h| match h.as_raw() {
                     RawWindowHandle::Win32(w) => Some(w.hwnd.get() as *mut std::ffi::c_void),
@@ -175,6 +177,8 @@ pub fn run() {
             commands::toggle_mini_player,
             commands::close_mini_player,
             commands::pre_resolve_track,
+            commands::start_lan_sync_offer,
+            commands::pull_lan_sync_from_desktop,
         ])
         .run(tauri::generate_context!())
         .expect("error running Spomori");

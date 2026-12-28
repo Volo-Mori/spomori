@@ -15,7 +15,31 @@
   let lfmKeyInput = $state("");
   let lfmSecretInput = $state("");
   let lfmSkInput = $state("");
+  let lanOffer = $state<{ url: string; pin: string; expiresInSecs: number } | null>(null);
+  let lanUrlInput = $state("");
+  let lanPinInput = $state("");
   let spDcInput = $state("");
+
+  async function hostLanSync() {
+    try {
+      lanOffer = await api.startLanSyncOffer();
+      pushToast(`LAN Sync ready — PIN ${lanOffer.pin} (60s)`);
+    } catch (e: any) {
+      pushToast(e?.message ?? "Failed to start LAN sync", "error");
+    }
+  }
+
+  async function joinLanSync() {
+    if (!lanUrlInput.trim() || !lanPinInput.trim()) return;
+    try {
+      const rep = await api.pullLanSyncFromDesktop(lanUrlInput.trim(), lanPinInput.trim());
+      await refreshLibrary();
+      pushToast(`Synced ${rep.tracksImported} tracks, ${rep.playlistsImported} playlists, ${rep.bansImported} bans`);
+      lanPinInput = "";
+    } catch (e: any) {
+      pushToast(e?.message ?? "LAN sync failed", "error");
+    }
+  }
   let authBusy = $state(false);
 
   async function load() {
@@ -471,6 +495,30 @@
           {/each}
         </div>
       {/if}
+    </section>
+
+    <!-- 1-Tap Desktop <-> Android LAN Sync -->
+    <section class="bg-[#181818] border border-white/[0.06] rounded-xl p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-bold text-white">Desktop ↔ Android LAN Sync (Zero Cloud)</h2>
+        <button onclick={hostLanSync} class="h-8 px-3 rounded-full bg-[#1db954] text-black text-xs font-semibold cursor-pointer">
+          Sync to Android (LAN)
+        </button>
+      </div>
+      {#if lanOffer}
+        <div class="rounded-lg bg-[#222222] p-3 text-xs space-y-1">
+          <div class="text-white/70">Open Spomori on Android and enter:</div>
+          <div class="font-mono text-sm text-[#1db954]">{lanOffer.url} · PIN <strong>{lanOffer.pin}</strong></div>
+          <div class="text-white/45">Auto-closes after 1 transfer or {lanOffer.expiresInSecs}s.</div>
+        </div>
+      {/if}
+      <div class="flex flex-wrap gap-2 pt-1">
+        <input bind:value={lanUrlInput} placeholder="http://192.168.1.x:port" class="flex-1 min-w-[160px] h-9 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
+        <input bind:value={lanPinInput} placeholder="6-digit PIN" maxlength="6" class="w-28 h-9 px-3 rounded-md bg-[#242424] text-xs text-white outline-none font-mono" />
+        <button onclick={joinLanSync} class="h-9 px-4 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white cursor-pointer">
+          Pair with Desktop
+        </button>
+      </div>
     </section>
   {/if}
 </div>

@@ -37,7 +37,7 @@
 </script>
 
 <aside
-  class="flex flex-col gap-2 shrink-0 h-full transition-[width] duration-150 {collapsed
+  class="hidden md:flex flex-col gap-2 shrink-0 h-full transition-[width] duration-150 {collapsed
     ? 'w-[72px]'
     : 'w-[260px]'}"
 >

@@ -21,6 +21,7 @@ struct YtDlpJson {
     url: Option<String>,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn resolve_via_ytdlp(
     video_id: &str,
     prefer_opus: bool,

@@ -93,10 +93,12 @@ impl Default for PlaybackSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PlayerCommand {
+    #[serde(rename_all = "camelCase")]
     PlayTrack {
         #[serde(alias = "track_uri")]
         track_uri: String,
     },
+    #[serde(rename_all = "camelCase")]
     PlayContext {
         #[serde(alias = "context_uri")]
         context_uri: String,
@@ -110,6 +112,7 @@ pub enum PlayerCommand {
     TogglePlayPause,
     Next,
     Previous,
+    #[serde(rename_all = "camelCase")]
     Seek {
         #[serde(alias = "position_ms")]
         position_ms: u64,
@@ -135,10 +138,12 @@ pub enum PlayerCommand {
     SetEq {
         config: EqConfig,
     },
+    #[serde(rename_all = "camelCase")]
     EnqueueNext {
         #[serde(alias = "track_uri")]
         track_uri: String,
     },
+    #[serde(rename_all = "camelCase")]
     EnqueueEnd {
         #[serde(alias = "track_uri")]
         track_uri: String,
@@ -146,6 +151,7 @@ pub enum PlayerCommand {
     RemoveQueueItem {
         uid: String,
     },
+    #[serde(rename_all = "camelCase")]
     ReorderQueue {
         #[serde(alias = "from_index")]
         from_index: usize,
@@ -162,6 +168,7 @@ pub enum PlayerCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PlayerEvent {
+    #[serde(rename_all = "camelCase")]
     Tick {
         position_ms: u64,
         duration_ms: u64,
@@ -171,15 +178,18 @@ pub enum PlayerEvent {
     StateChanged {
         snapshot: Box<PlaybackSnapshot>,
     },
+    #[serde(rename_all = "camelCase")]
     QueueChanged {
         entries: Vec<QueueEntry>,
         current_index: usize,
     },
+    #[serde(rename_all = "camelCase")]
     MatchResolved {
         track_uri: String,
         ytm_video_id: String,
         confidence: f32,
     },
+    #[serde(rename_all = "camelCase")]
     ImportProgress {
         job_id: String,
         stage: String,

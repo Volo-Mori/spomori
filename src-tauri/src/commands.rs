@@ -92,9 +92,12 @@ pub async fn get_artist_detail(
 
 #[tauri::command]
 pub async fn sync_spotify_library(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<LibrarySyncStats, IpcError> {
-    Ok(state.runtime.sync_spotify_library().await?)
+    let stats = state.runtime.sync_spotify_library().await?;
+    let _ = app.emit("spomori://library-updated", &stats);
+    Ok(stats)
 }
 
 // --- Library ---

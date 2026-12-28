@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ChevronLeft, ChevronRight, RefreshCw, Search, User } from "lucide-svelte";
+  import { formatIpcError } from "../../ipc";
   import { library, syncSpotify } from "../../stores/library.svelte";
   import { canGoBack, canGoForward, goBack, goForward, navigate } from "../../stores/router.svelte";
   import { pushToast, ui } from "../../stores/ui.svelte";
@@ -12,8 +13,10 @@
     try {
       const stats = await syncSpotify();
       pushToast(`Synced ${stats.likedTracks} liked songs & ${stats.playlists} playlists`);
-    } catch (e: any) {
-      pushToast(e?.message ?? "Spotify sync failed", "error");
+    } catch (e: unknown) {
+      const msg = formatIpcError(e, "Spotify sync failed");
+      console.error("[spomori:sync]", e);
+      pushToast(msg, "error");
     }
   }
 </script>

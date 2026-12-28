@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { api } from "../ipc";
+import { api, formatIpcError } from "../ipc";
 import type { EqConfig, EqPreset, PlaybackSnapshot, PlayerCommand, QueueView } from "../types";
 import { pushToast } from "./ui.svelte";
 
@@ -69,23 +69,29 @@ export async function initPlayerStore() {
 export async function sendCmd(cmd: PlayerCommand) {
   try {
     await api.dispatch(cmd);
-  } catch (e: any) {
-    pushToast(e?.message ?? "Playback command failed", "error");
+  } catch (e: unknown) {
+    const msg = formatIpcError(e, "Playback command failed");
+    console.error("[spomori:playback]", cmd.type, e);
+    pushToast(msg, "error");
   }
 }
 
 export async function applyPreset(preset: EqPreset) {
   try {
     player.snapshot.eq = await api.applyEqPreset(preset);
-  } catch (e: any) {
-    pushToast(e?.message ?? "Failed to apply EQ preset", "error");
+  } catch (e: unknown) {
+    const msg = formatIpcError(e, "Failed to apply EQ preset");
+    console.error("[spomori:eq]", e);
+    pushToast(msg, "error");
   }
 }
 
 export async function updateEq(config: EqConfig) {
   try {
     player.snapshot.eq = await api.setEqConfig(config);
-  } catch (e: any) {
-    pushToast(e?.message ?? "Failed to update EQ", "error");
+  } catch (e: unknown) {
+    const msg = formatIpcError(e, "Failed to update EQ");
+    console.error("[spomori:eq]", e);
+    pushToast(msg, "error");
   }
 }

@@ -23,6 +23,23 @@ import type {
   TrackWindowQuery,
 } from "./types";
 
+export function formatIpcError(err: unknown, fallback = "Unexpected error"): string {
+  if (typeof err === "string" && err.trim().length > 0) return err;
+  if (err && typeof err === "object") {
+    const obj = err as { message?: unknown; code?: unknown };
+    if (typeof obj.message === "string" && obj.message.trim().length > 0) {
+      return typeof obj.code === "string" && obj.code.trim().length > 0
+        ? `[${obj.code}] ${obj.message}`
+        : obj.message;
+    }
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== "{}") return json;
+    } catch {}
+  }
+  return fallback;
+}
+
 export const api = {
   // Auth
   loginSpotifyEphemeral: () => invoke<AuthStatus>("login_spotify_ephemeral"),

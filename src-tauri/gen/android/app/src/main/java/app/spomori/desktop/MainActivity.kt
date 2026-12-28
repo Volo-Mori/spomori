@@ -7,15 +7,33 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
   private var bridgeAttached = false
+  private var hostWebView: WebView? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     startPlaybackService()
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val wv = hostWebView
+        if (wv == null) {
+          moveTaskToBack(true)
+          return
+        }
+        wv.evaluateJavascript(
+          "(function(){return window.__handleAndroidBack ? window.__handleAndroidBack() : false;})()"
+        ) { result ->
+          if (result != "true") {
+            moveTaskToBack(true)
+          }
+        }
+      }
+    })
   }
 
   override fun onResume() {
@@ -29,6 +47,7 @@ class MainActivity : TauriActivity() {
     val wv = findWebView(root)
     if (wv != null) {
       bridgeAttached = true
+      hostWebView = wv
       wv.addJavascriptInterface(SpomoriJsBridge(this, wv), "SpomoriAndroid")
       return
     }
@@ -78,6 +97,24 @@ class SpomoriJsBridge(
           )
         }
       }
+    }
+  }
+
+  @JavascriptInterface
+  fun updateMediaMetadata(title: String, artist: String, isPlaying: Boolean) {
+    try {
+      val svc = Intent(activity, MediaPlaybackService::class.java).apply {
+        action = MediaPlaybackService.ACTION_UPDATE
+        putExtra(MediaPlaybackService.EXTRA_TITLE, title)
+        putExtra(MediaPlaybackService.EXTRA_ARTIST, artist)
+        putExtra(MediaPlaybackService.EXTRA_PLAYING, isPlaying)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        activity.startForegroundService(svc)
+      } else {
+        activity.startService(svc)
+      }
+    } catch (_: Exception) {
     }
   }
 }

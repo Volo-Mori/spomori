@@ -16,6 +16,7 @@ export const ui = $state<{
   importerOpen: boolean;
   eqOpen: boolean;
   fixMatchTrack: Track | null;
+  actionSheetTrack: Track | null;
   toasts: ToastItem[];
 }>({
   sidebarCollapsed: false,
@@ -24,6 +25,7 @@ export const ui = $state<{
   importerOpen: false,
   eqOpen: false,
   fixMatchTrack: null,
+  actionSheetTrack: null,
   toasts: [],
 });
 

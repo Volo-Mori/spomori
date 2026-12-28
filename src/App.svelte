@@ -16,10 +16,11 @@
   import MobileNowPlaying from "./lib/components/modals/MobileNowPlaying.svelte";
   import QuickJumpModal from "./lib/components/modals/QuickJumpModal.svelte";
   import ShortcutsModal from "./lib/components/modals/ShortcutsModal.svelte";
+  import TrackActionSheet from "./lib/components/modals/TrackActionSheet.svelte";
   import { api } from "./lib/ipc";
   import { initLibraryStore, library, syncSpotify } from "./lib/stores/library.svelte";
   import { initPlayerStore, player, sendCmd } from "./lib/stores/player.svelte";
-  import { currentRoute, navigate } from "./lib/stores/router.svelte";
+  import { canGoBack, currentRoute, goBack, navigate } from "./lib/stores/router.svelte";
   import { initUiEvents, pushToast, ui } from "./lib/stores/ui.svelte";
   import AlbumView from "./lib/views/AlbumView.svelte";
   import ArtistView from "./lib/views/ArtistView.svelte";
@@ -41,10 +42,38 @@
   let shortcutsOpen = $state(false);
   let mobilePlayerOpen = $state(false);
 
+  let lastMetaKey = "";
+  $effect(() => {
+    const t = player.snapshot.currentTrack;
+    const playing = player.snapshot.status === "playing";
+    const key = t ? `${t.uri}:${playing}` : "";
+    if (!t || key === lastMetaKey) return;
+    lastMetaKey = key;
+    const bridge = (window as unknown as {
+      SpomoriAndroid?: { updateMediaMetadata?: (title: string, artist: string, isPlaying: boolean) => void };
+    }).SpomoriAndroid;
+    bridge?.updateMediaMetadata?.(t.title, t.artistsDisplay, playing);
+  });
+
   onMount(() => {
     initPlayerStore();
     initLibraryStore();
     initUiEvents();
+
+    (window as unknown as { __handleAndroidBack?: () => boolean }).__handleAndroidBack = () => {
+      if (ui.actionSheetTrack) { ui.actionSheetTrack = null; return true; }
+      if (ui.eqOpen) { ui.eqOpen = false; return true; }
+      if (ui.quickJumpOpen) { ui.quickJumpOpen = false; return true; }
+      if (ui.importerOpen) { ui.importerOpen = false; return true; }
+      if (ui.fixMatchTrack) { ui.fixMatchTrack = null; return true; }
+      if (bookmarksOpen) { bookmarksOpen = false; return true; }
+      if (shortcutsOpen) { shortcutsOpen = false; return true; }
+      if (cinemaOpen) { cinemaOpen = false; return true; }
+      if (mobilePlayerOpen) { mobilePlayerOpen = false; return true; }
+      if (canGoBack()) { goBack(); return true; }
+      if (currentRoute().view !== "home") { navigate({ view: "home" }); return true; }
+      return false;
+    };
 
     (window as unknown as { __onAndroidSpotifyCookie?: (spDc: string) => void }).__onAndroidSpotifyCookie =
       async (spDc: string) => {
@@ -249,6 +278,7 @@
   />
   <BookmarksPanel open={bookmarksOpen} onclose={() => (bookmarksOpen = false)} />
   <ShortcutsModal open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
+  <TrackActionSheet />
   <ToastHost />
 </div>
 {/if}

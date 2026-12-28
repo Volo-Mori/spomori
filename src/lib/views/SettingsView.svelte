@@ -261,7 +261,7 @@
           type="password"
           bind:value={spDcInput}
           placeholder="Or paste sp_dc cookie…"
-          class="flex-1 h-9 px-3 rounded-md bg-[#242424] text-sm text-white outline-none"
+          class="min-w-0 flex-1 h-9 px-3 rounded-md bg-[#242424] text-sm text-white outline-none"
         />
         <button
           onclick={manualLogin}
@@ -353,7 +353,7 @@
           </label>
         {/if}
 
-        {#if resolverStatus}
+        {#if !hasAndroidBridge && resolverStatus}
           <div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#222222] text-xs">
             <div class="min-w-0">
               <div class="font-semibold text-white">

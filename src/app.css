@@ -24,6 +24,14 @@ button:focus:not(:focus-visible),
   outline: none;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Crisp thin scrollbars matching Spotify desktop */
 ::-webkit-scrollbar {
   width: 8px;

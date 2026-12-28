@@ -5,6 +5,7 @@
   import { navigate } from "../stores/router.svelte";
   import { pushToast } from "../stores/ui.svelte";
   import type { HomeShelf } from "../types";
+  import CachedImage from "../components/common/CachedImage.svelte";
   import ShelfRow from "../components/library/ShelfRow.svelte";
 
   let shelves = $state<HomeShelf[]>([]);
@@ -34,28 +35,40 @@
     return "Good evening";
   });
 
+  let quickPlaylists = $derived(library.playlists.slice(0, 7));
+  let userInitial = $derived((library.auth.userName?.trim()?.[0] ?? "").toUpperCase());
+
   const moodChips = [
     { name: "Phonk", color: "#477d95" },
     { name: "Hip-Hop", color: "#dc148c" },
     { name: "Lo-Fi", color: "#8d67ab" },
     { name: "Bollywood", color: "#bc5900" },
+    { name: "Pop", color: "#e13300" },
+    { name: "Workout", color: "#148a08" },
+    { name: "Indie", color: "#e91429" },
   ];
 </script>
 
-<div class="p-4 md:p-6 overflow-y-auto h-full">
-  <!-- Mobile Spotify-style header -->
-  <div class="flex md:hidden items-center gap-2.5 mb-4">
+<div class="py-3 md:p-6 overflow-y-auto overflow-x-hidden h-full">
+  <!-- Mobile 1:1 Spotify header -->
+  <div class="flex md:hidden items-center gap-2 px-4 pb-3">
     <button
       onclick={() => navigate({ view: "settings" })}
-      class="w-8 h-8 rounded-full bg-[#1db954] text-black flex items-center justify-center shrink-0 cursor-pointer"
+      class="w-8 h-8 rounded-full bg-[#1db954] text-black text-xs font-extrabold flex items-center justify-center shrink-0 overflow-hidden cursor-pointer"
       aria-label="Profile and Settings"
     >
-      <User class="w-4 h-4" />
+      {#if library.auth.avatarUrl}
+        <img src={library.auth.avatarUrl} alt="" class="w-full h-full object-cover" />
+      {:else if userInitial}
+        {userInitial}
+      {:else}
+        <User class="w-4 h-4" />
+      {/if}
     </button>
-    <div class="flex gap-2 overflow-x-auto">
-      <button onclick={() => navigate({ view: "home" })} class="px-3.5 py-1.5 rounded-full bg-[#1db954] text-black text-xs font-semibold shrink-0 cursor-pointer">All</button>
-      <button onclick={() => navigate({ view: "search" })} class="px-3.5 py-1.5 rounded-full bg-[#242424] text-white text-xs font-semibold shrink-0 cursor-pointer">Music</button>
-      <button onclick={() => navigate({ view: "liked" })} class="px-3.5 py-1.5 rounded-full bg-[#242424] text-white text-xs font-semibold shrink-0 cursor-pointer">Liked</button>
+    <div class="no-scrollbar flex gap-2 overflow-x-auto">
+      <button onclick={() => navigate({ view: "home" })} class="h-8 px-4 rounded-full bg-[#1db954] text-black text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">All</button>
+      <button onclick={() => navigate({ view: "search" })} class="h-8 px-4 rounded-full bg-[#2a2a2a] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">Music</button>
+      <button onclick={() => navigate({ view: "liked" })} class="h-8 px-4 rounded-full bg-[#2a2a2a] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">Liked</button>
     </div>
   </div>
 
@@ -67,33 +80,46 @@
     </button>
   </div>
 
-  <!-- 2-column compact Quick-Pick Grid -->
-  <div class="grid grid-cols-2 gap-2 mb-5 md:hidden">
+  <!-- 2-column 8-card Spotify Quick-Pick Grid (mobile) -->
+  <div class="grid grid-cols-2 gap-2 px-4 mb-6 md:hidden">
     <button
       onclick={() => navigate({ view: "liked" })}
-      class="h-14 rounded-md bg-[#242424] flex items-center gap-2.5 overflow-hidden text-left active:scale-[0.98] transition-transform cursor-pointer"
+      class="h-[54px] rounded-[4px] bg-[#282828]/90 flex items-center gap-2.5 pr-2 overflow-hidden text-left active:scale-[0.98] transition-transform cursor-pointer"
     >
-      <div class="w-14 h-14 bg-gradient-to-br from-[#1db954] to-[#0b3d20] flex items-center justify-center shrink-0">
+      <div class="w-[54px] h-[54px] bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] flex items-center justify-center shrink-0">
         <Heart class="w-5 h-5 text-white fill-white" />
       </div>
-      <span class="text-xs font-bold text-white pr-2 leading-tight line-clamp-2">Liked Songs</span>
+      <span class="text-[13px] font-bold text-white leading-tight line-clamp-2">Liked Songs</span>
     </button>
-    {#each moodChips.slice(0, 3) as chip}
-      <button
-        onclick={() => navigate({ view: "search", query: chip.name })}
-        class="h-14 rounded-md bg-[#242424] flex items-center gap-2.5 overflow-hidden text-left active:scale-[0.98] transition-transform cursor-pointer"
-      >
-        <div class="w-14 h-14 flex items-center justify-center shrink-0 text-white font-black text-base" style="background-color: {chip.color};">
-          {chip.name[0]}
-        </div>
-        <span class="text-xs font-bold text-white pr-2 leading-tight line-clamp-2">{chip.name} Mix</span>
-      </button>
-    {/each}
+
+    {#if quickPlaylists.length > 0}
+      {#each quickPlaylists as pl (pl.uri)}
+        <button
+          onclick={() => navigate({ view: "playlist", uri: pl.uri })}
+          class="h-[54px] rounded-[4px] bg-[#282828]/90 flex items-center gap-2.5 pr-2 overflow-hidden text-left active:scale-[0.98] transition-transform cursor-pointer"
+        >
+          <CachedImage src={pl.artworkUrl} alt={pl.name} rounded="rounded-none" className="w-[54px] h-[54px] shrink-0" />
+          <span class="text-[13px] font-bold text-white leading-tight line-clamp-2">{pl.name}</span>
+        </button>
+      {/each}
+    {:else}
+      {#each moodChips.slice(0, 5) as chip}
+        <button
+          onclick={() => navigate({ view: "search", query: chip.name })}
+          class="h-[54px] rounded-[4px] bg-[#282828]/90 flex items-center gap-2.5 pr-2 overflow-hidden text-left active:scale-[0.98] transition-transform cursor-pointer"
+        >
+          <div class="w-[54px] h-[54px] flex items-center justify-center shrink-0 text-white font-black text-base" style="background-color: {chip.color};">
+            {chip.name[0]}
+          </div>
+          <span class="text-[13px] font-bold text-white leading-tight line-clamp-2">{chip.name} Mix</span>
+        </button>
+      {/each}
+    {/if}
   </div>
 
   <!-- Compact Spotify Connect Banner (if not authenticated) -->
   {#if !library.auth.authenticated}
-    <div class="rounded-xl bg-[#181818] border border-white/[0.06] p-4 md:p-6 mb-5 flex flex-wrap items-center justify-between gap-3">
+    <div class="mx-4 md:mx-0 rounded-xl bg-[#181818] border border-white/[0.06] p-4 md:p-6 mb-6 flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-0 flex-1">
         <h2 class="text-sm md:text-lg font-bold text-white">Connect Spotify to sync your library</h2>
         <p class="text-xs text-[#a7a7a7] mt-0.5">Or search and stream instantly via YouTube Music.</p>

@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -26,6 +27,10 @@ class MediaPlaybackService : Service() {
     companion object {
         const val CHANNEL_ID = "spomori_playback"
         const val NOTIFICATION_ID = 4201
+        const val ACTION_UPDATE = "app.spomori.desktop.UPDATE_MEDIA"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_ARTIST = "artist"
+        const val EXTRA_PLAYING = "playing"
     }
 
     private var mediaSession: MediaSession? = null
@@ -58,8 +63,26 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, buildNotification("Spomori", "Audio engine ready"))
+        if (intent?.action == ACTION_UPDATE) {
+            val title = intent.getStringExtra(EXTRA_TITLE) ?: "Spomori"
+            val artist = intent.getStringExtra(EXTRA_ARTIST) ?: ""
+            val playing = intent.getBooleanExtra(EXTRA_PLAYING, false)
+            updateMetadataAndState(title, artist, playing)
+            val mgr = getSystemService(NotificationManager::class.java)
+            mgr?.notify(NOTIFICATION_ID, buildNotification(title, artist))
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification("Spomori", "Audio engine ready"))
+        }
         return START_STICKY
+    }
+
+    private fun updateMetadataAndState(title: String, artist: String, isPlaying: Boolean) {
+        val md = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+            .build()
+        mediaSession?.setMetadata(md)
+        updatePlaybackState(isPlaying)
     }
 
     override fun onDestroy() {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Heart, Play, Search, Wand2 } from "lucide-svelte";
+  import { Heart, MoreVertical, Play, Search, Wand2 } from "lucide-svelte";
   import { api } from "../ipc";
   import { library, toggleLike } from "../stores/library.svelte";
   import { sendCmd } from "../stores/player.svelte";
@@ -111,28 +111,34 @@
             >
               <button
                 onclick={() => sendCmd({ type: "playTrack", trackUri: t.uri })}
-                class="relative w-10 h-10 shrink-0 cursor-pointer"
+                class="relative w-12 h-12 md:w-10 md:h-10 shrink-0 cursor-pointer"
               >
-                <CachedImage src={t.artworkUrl} alt={t.title} className="w-10 h-10" />
-                <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 rounded-md flex items-center justify-center">
+                <CachedImage src={t.artworkUrl} alt={t.title} rounded="rounded-[4px]" className="w-12 h-12 md:w-10 md:h-10" />
+                <div class="hidden md:flex absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 rounded-md items-center justify-center">
                   <Play class="w-4 h-4 fill-white text-white" />
                 </div>
               </button>
-              <div class="min-w-0 flex-1">
-                <div class="text-sm font-medium text-white truncate">{t.title}</div>
-                <div class="text-xs text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
-              </div>
-              <button onclick={() => toggleLike(t.uri)} class="p-1.5 text-[#b3b3b3] hover:text-white cursor-pointer">
+              <button
+                onclick={() => sendCmd({ type: "playTrack", trackUri: t.uri })}
+                class="min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <div class="text-[15px] md:text-sm font-medium text-white truncate">{t.title}</div>
+                <div class="text-[13px] md:text-xs text-[#b3b3b3] md:text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
+              </button>
+              <button onclick={() => (ui.actionSheetTrack = t)} class="flex md:hidden w-10 h-10 items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More options">
+                <MoreVertical class="w-5 h-5" />
+              </button>
+              <button onclick={() => toggleLike(t.uri)} class="hidden md:block p-1.5 text-[#b3b3b3] hover:text-white cursor-pointer">
                 <Heart class="w-4 h-4 {library.likedUris.has(t.uri) ? 'text-[#1db954] fill-[#1db954]' : ''}" />
               </button>
               <button
                 onclick={() => (ui.fixMatchTrack = t)}
-                class="p-1.5 text-[#b3b3b3] hover:text-[#1db954] opacity-0 group-hover:opacity-100 cursor-pointer"
+                class="hidden md:block p-1.5 text-[#b3b3b3] hover:text-[#1db954] opacity-0 group-hover:opacity-100 cursor-pointer"
                 title="Fix audio match"
               >
                 <Wand2 class="w-4 h-4" />
               </button>
-              <span class="text-xs font-mono text-[#a7a7a7] w-11 text-right">
+              <span class="hidden md:inline text-xs font-mono text-[#a7a7a7] w-11 text-right tabular-nums">
                 {formatDuration(t.durationMs)}
               </span>
             </div>

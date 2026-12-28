@@ -107,8 +107,7 @@
     <!-- Pinned non-scrolling safe-area top scrim so scrolling never hits the status clock -->
     <div class="shrink-0" style="height: max(env(safe-area-inset-top), var(--safe-top, 0px), 16px);"></div>
     <div
-      class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
-      style="padding-bottom: max(2.5rem, calc(max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)) + 1.5rem));"
+      class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-6"
     >
     <div class="h-12 px-4 flex items-center justify-between">
       <button onclick={onclose} class="w-10 h-10 -ml-2 flex items-center justify-center text-white/90 cursor-pointer" aria-label="Collapse">
@@ -235,5 +234,7 @@
       {/if}
     </div>
     </div>
+    <!-- Pinned bottom nav scrim so Samsung 3-button icons never collide with Lyrics text -->
+    <div class="shrink-0 bg-[#121212]/90" style="height: max(env(safe-area-inset-bottom), var(--safe-bottom, 0px));"></div>
   </div>
 {/if}

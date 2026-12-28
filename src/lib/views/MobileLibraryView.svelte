@@ -48,7 +48,7 @@
     </div>
   {/if}
 
-  <div class="no-scrollbar flex gap-2 overflow-x-auto pb-3 shrink-0">
+  <div class="no-scrollbar flex gap-2 overflow-x-auto py-1.5 pb-3 shrink-0">
     {#each [["all", "All"], ["playlists", "Playlists"], ["downloads", "Downloads"], ["artists", "Artists"]] as [id, label]}
       <button onclick={() => (chip = id as typeof chip)} class="h-8 px-3.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer {chip === id ? 'bg-[#1db954] text-black' : 'bg-[#2a2a2a] text-white'}">{label}</button>
     {/each}
@@ -90,7 +90,9 @@
           <CachedImage src={pl.artworkUrl} alt={pl.name} rounded="rounded-[4px]" className="w-14 h-14 shrink-0" />
           <div class="min-w-0">
             <div class="text-[15px] font-medium text-white truncate">{pl.name}</div>
-            <div class="text-[13px] text-[#b3b3b3] truncate">Playlist · {pl.trackCount} songs</div>
+            <div class="text-[13px] text-[#b3b3b3] truncate">
+              {pl.trackCount > 0 ? `Playlist · ${pl.trackCount} songs` : "Playlist"}
+            </div>
           </div>
         </button>
       {/each}

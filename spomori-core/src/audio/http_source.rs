@@ -37,6 +37,16 @@ pub(crate) fn append_range_query(url: &str, start: u64, end: u64) -> String {
     format!("{base}?{}", kept.join("&"))
 }
 
+/// Formats an explicitly bounded HTTP Range header (never open-ended `bytes=0-`).
+pub(crate) fn bounded_range_header(start: u64, batch_bytes: u64, total_len: u64) -> String {
+    let end = if total_len > 0 {
+        (start + batch_bytes - 1).min(total_len.saturating_sub(1))
+    } else {
+        start + batch_bytes - 1
+    };
+    format!("bytes={start}-{end}")
+}
+
 fn is_googlevideo_url(url: &str) -> bool {
     url.contains("googlevideo.com")
 }
@@ -193,12 +203,14 @@ pub async fn prewarm_first_bytes(
         .content_length
         .map(|l| (PREWARM_BYTES - 1).min(l.saturating_sub(1)))
         .unwrap_or(PREWARM_BYTES - 1);
-    let resp = match http
+    let mut pw_req = http
         .get(&initial.url)
         .timeout(Duration::from_secs(6))
-        .header(RANGE, format!("bytes=0-{end}"))
-        .send()
-        .await
+        .header(RANGE, format!("bytes=0-{end}"));
+    if is_googlevideo_url(&initial.url) {
+        pw_req = pw_req.header(reqwest::header::USER_AGENT, YT_MEDIA_UA);
+    }
+    let resp = match pw_req.send().await
     {
         Ok(r) if r.status().as_u16() == 206 => r,
         _ => return false,
@@ -420,7 +432,7 @@ impl HttpRangeMediaSource {
                 current_url.clone()
             };
             let use_header_range = !used_query_range;
-            let range_hdr = format!("bytes={start}-{end}");
+            let range_hdr = bounded_range_header(start, batch_bytes, total_len);
             let cancel_poll = self.cancel.clone();
 
             let fetch_res = self.rt.block_on(async move {
@@ -852,6 +864,17 @@ mod tests {
         assert_eq!(parse_content_range_total("bytes 0-65535/1234567"), Some(1_234_567));
         assert_eq!(parse_content_range_total("bytes 0-65535/*"), None);
         assert_eq!(parse_content_range_total("bytes 0-0/0"), None);
+    }
+
+    #[test]
+    fn bounded_range_header_is_never_open_ended() {
+        let h1 = bounded_range_header(0, CHUNK_SIZE, 0);
+        assert_eq!(h1, "bytes=0-65535");
+        assert!(!h1.ends_with('-'));
+
+        let h2 = bounded_range_header(100_000, CHUNK_SIZE * 4, 120_000);
+        assert_eq!(h2, "bytes=100000-119999");
+        assert!(!h2.ends_with('-'));
     }
 
     #[test]

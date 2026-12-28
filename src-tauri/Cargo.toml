@@ -6,7 +6,9 @@ license.workspace = true
 
 [lib]
 name = "spomori_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop Windows uses rlib only to avoid triple-linking aws-lc-sys & rquickjs-sys
+# (which triggered rustc STATUS_HEAP_CORRUPTION 0xc0000374). Re-add "staticlib", "cdylib" for Android M3.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

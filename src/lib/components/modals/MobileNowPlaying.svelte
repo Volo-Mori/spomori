@@ -98,12 +98,18 @@
 
 {#if open && track}
   <div
-    class="fixed inset-0 z-50 overflow-y-auto overflow-x-hidden text-white"
-    style="padding-top: max(env(safe-area-inset-top), var(--safe-top, 0px), 16px); padding-bottom: max(env(safe-area-inset-bottom), var(--safe-bottom, 0px), 24px); background-color: #121212; background-image: linear-gradient(180deg, {accent} 0%, #121212 72%);"
+    class="fixed inset-0 z-50 flex flex-col text-white"
+    style="background-color: #121212; background-image: linear-gradient(180deg, {accent} 0%, #121212 72%);"
     role="dialog"
     tabindex="-1"
     aria-label="Now Playing"
   >
+    <!-- Pinned non-scrolling safe-area top scrim so scrolling never hits the status clock -->
+    <div class="shrink-0" style="height: max(env(safe-area-inset-top), var(--safe-top, 0px), 16px);"></div>
+    <div
+      class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
+      style="padding-bottom: max(2.5rem, calc(max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)) + 1.5rem));"
+    >
     <div class="h-12 px-4 flex items-center justify-between">
       <button onclick={onclose} class="w-10 h-10 -ml-2 flex items-center justify-center text-white/90 cursor-pointer" aria-label="Collapse">
         <ChevronDown class="w-7 h-7" />
@@ -227,6 +233,7 @@
       {:else}
         <div class="text-sm text-white/80">Tap expand to search or view lyrics.</div>
       {/if}
+    </div>
     </div>
   </div>
 {/if}

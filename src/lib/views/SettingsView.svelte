@@ -391,7 +391,7 @@
         </div>
         <button
           onclick={clearCache}
-          class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#343434] text-xs text-[#e0e0e0] flex items-center gap-1.5 cursor-pointer"
+          class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#343434] text-xs text-[#e0e0e0] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Trash2 class="w-3.5 h-3.5" /> Clear Unpinned
         </button>

@@ -48,7 +48,7 @@
     </div>
   {/if}
 
-  <div class="no-scrollbar flex gap-2 overflow-x-auto pb-3">
+  <div class="no-scrollbar flex gap-2 overflow-x-auto pb-3 shrink-0">
     {#each [["all", "All"], ["playlists", "Playlists"], ["downloads", "Downloads"], ["artists", "Artists"]] as [id, label]}
       <button onclick={() => (chip = id as typeof chip)} class="h-8 px-3.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer {chip === id ? 'bg-[#1db954] text-black' : 'bg-[#2a2a2a] text-white'}">{label}</button>
     {/each}

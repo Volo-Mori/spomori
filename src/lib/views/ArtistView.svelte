@@ -2,6 +2,7 @@
   import { Play } from "lucide-svelte";
   import { api } from "../ipc";
   import { sendCmd } from "../stores/player.svelte";
+  import { pushToast } from "../stores/ui.svelte";
   import { formatDuration, type ArtistDetail } from "../types";
   import CachedImage from "../components/common/CachedImage.svelte";
   import ShelfRow from "../components/library/ShelfRow.svelte";
@@ -15,7 +16,10 @@
     api
       .getArtistDetail(uri)
       .then((d) => (artist = d))
-      .catch(() => (artist = null))
+      .catch((e: any) => {
+        artist = null;
+        pushToast(e?.message ?? "Failed to load artist", "warn");
+      })
       .finally(() => (loading = false));
   });
 </script>

@@ -36,7 +36,11 @@ pub fn parse_track_node(node: &Value, fallback_album: Option<(&str, &str, Option
     let data = node.get("track").or_else(|| node.get("data")).unwrap_or(node);
     let uri = data
         .get("uri")
+        .or_else(|| data.get("_uri"))
         .or_else(|| node.get("uri"))
+        .or_else(|| node.get("_uri"))
+        .or_else(|| node.pointer("/track/_uri"))
+        .or_else(|| node.pointer("/track/uri"))
         .and_then(|v| v.as_str())?;
     if !uri.starts_with("spotify:track:") {
         return None;
@@ -324,7 +328,7 @@ pub fn parse_playlist(root: &Value, uri: &str) -> (PlaylistSummary, Vec<Track>, 
     let mut tracks = Vec::new();
     if let Some(items) = pv2.pointer("/content/items").and_then(|v| v.as_array()) {
         for item in items {
-            if let Some(node) = item.pointer("/itemV2/data") {
+            if let Some(node) = item.get("itemV2") {
                 if let Some(t) = parse_track_node(node, None) {
                     tracks.push(t);
                 }
@@ -556,8 +560,10 @@ pub fn parse_library_tracks(root: &Value) -> (Vec<Track>, u32) {
     let mut out = Vec::new();
     if let Some(items) = root.pointer("/data/me/library/tracks/items").and_then(|v| v.as_array()) {
         for item in items {
-            let node = item.pointer("/track/data").or_else(|| item.get("track")).unwrap_or(item);
-            if let Some(mut t) = parse_track_node(node, None) {
+            if let Some(mut t) = parse_track_node(
+                item.get("track").unwrap_or(item),
+                None,
+            ) {
                 t.is_liked = true;
                 out.push(t);
             }

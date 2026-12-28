@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../ipc";
 import type { EqConfig, EqPreset, PlaybackSnapshot, PlayerCommand, QueueView } from "../types";
+import { pushToast } from "./ui.svelte";
 
 const defaultEq: EqConfig = {
   enabled: false,
@@ -66,13 +67,25 @@ export async function initPlayerStore() {
 }
 
 export async function sendCmd(cmd: PlayerCommand) {
-  await api.dispatch(cmd);
+  try {
+    await api.dispatch(cmd);
+  } catch (e: any) {
+    pushToast(e?.message ?? "Playback command failed", "error");
+  }
 }
 
 export async function applyPreset(preset: EqPreset) {
-  player.snapshot.eq = await api.applyEqPreset(preset);
+  try {
+    player.snapshot.eq = await api.applyEqPreset(preset);
+  } catch (e: any) {
+    pushToast(e?.message ?? "Failed to apply EQ preset", "error");
+  }
 }
 
 export async function updateEq(config: EqConfig) {
-  player.snapshot.eq = await api.setEqConfig(config);
+  try {
+    player.snapshot.eq = await api.setEqConfig(config);
+  } catch (e: any) {
+    pushToast(e?.message ?? "Failed to update EQ", "error");
+  }
 }

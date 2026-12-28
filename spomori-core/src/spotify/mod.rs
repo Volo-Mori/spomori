@@ -27,7 +27,7 @@ pub struct SpotifyCatalogClient {
 
 impl SpotifyCatalogClient {
     pub fn new(db: Database, http: Client, store: Arc<dyn SecureStore>) -> Self {
-        let auth = Arc::new(SpotifyAuth::new(http.clone(), store));
+        let auth = Arc::new(SpotifyAuth::new(http.clone(), db.clone(), store));
         let pathfinder = Arc::new(PathfinderClient::new(http, db.clone(), auth.clone()));
         Self {
             db,
@@ -69,7 +69,10 @@ impl CatalogProvider for SpotifyCatalogClient {
             "timeZone": "UTC",
             "sp_t": "",
             "facet": "",
-            "sectionItemsLimit": 12
+            "sectionItemsLimit": 12,
+            "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+            "includeHomeChapterVideoCards": false,
+            "includeEpisodeContentRatingsV2": false
         });
         let raw = self.pathfinder.query("home", vars, true).await?;
         Ok(parsers::parse_home_shelves(&raw))

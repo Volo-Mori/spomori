@@ -3,7 +3,7 @@
   import { api } from "../ipc";
   import { library } from "../stores/library.svelte";
   import { navigate } from "../stores/router.svelte";
-  import { ui } from "../stores/ui.svelte";
+  import { pushToast, ui } from "../stores/ui.svelte";
   import type { HomeShelf } from "../types";
   import ShelfRow from "../components/library/ShelfRow.svelte";
 
@@ -14,8 +14,9 @@
     loading = true;
     try {
       shelves = await api.getHomeShelves();
-    } catch {
+    } catch (e: any) {
       shelves = [];
+      pushToast(e?.message ?? "Failed to load Home feed", "warn");
     } finally {
       loading = false;
     }

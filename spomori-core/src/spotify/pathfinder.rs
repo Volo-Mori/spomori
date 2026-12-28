@@ -15,8 +15,7 @@ use super::auth::SpotifyAuth;
 
 const PATHFINDER_V2_URL: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 const PATHFINDER_V1_URL: &str = "https://api-partner.spotify.com/pathfinder/v1/query";
-const USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+use super::auth::{SPOTIFY_APP_VERSION, USER_AGENT};
 
 #[derive(Serialize)]
 struct PersistedQueryExt<'a> {
@@ -110,7 +109,7 @@ impl PathfinderClient {
             .post(PATHFINDER_V2_URL)
             .header("Authorization", format!("Bearer {}", tokens.access_token))
             .header("App-Platform", "WebPlayer")
-            .header("Spotify-App-Version", "1.2.60.0")
+            .header("spotify-app-version", SPOTIFY_APP_VERSION)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json;charset=UTF-8")
             .header("Origin", "https://open.spotify.com")
@@ -180,6 +179,9 @@ impl PathfinderClient {
             .get(url)
             .header("Authorization", format!("Bearer {}", tokens.access_token))
             .header("App-Platform", "WebPlayer")
+            .header("spotify-app-version", SPOTIFY_APP_VERSION)
+            .header("Origin", "https://open.spotify.com")
+            .header("Referer", "https://open.spotify.com/")
             .header("User-Agent", USER_AGENT);
         if let Some(ct) = tokens.client_token.as_deref() {
             req = req.header("client-token", ct);

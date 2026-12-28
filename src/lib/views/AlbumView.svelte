@@ -2,6 +2,7 @@
   import { Play } from "lucide-svelte";
   import { api } from "../ipc";
   import { sendCmd } from "../stores/player.svelte";
+  import { pushToast } from "../stores/ui.svelte";
   import { formatDuration, type AlbumDetail } from "../types";
   import CachedImage from "../components/common/CachedImage.svelte";
 
@@ -14,7 +15,10 @@
     api
       .getAlbumDetail(uri)
       .then((d) => (album = d))
-      .catch(() => (album = null))
+      .catch((e: any) => {
+        album = null;
+        pushToast(e?.message ?? "Failed to load album", "warn");
+      })
       .finally(() => (loading = false));
   });
 </script>

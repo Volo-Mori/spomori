@@ -3,7 +3,7 @@
   import { api } from "../ipc";
   import { library, toggleLike } from "../stores/library.svelte";
   import { sendCmd } from "../stores/player.svelte";
-  import { ui } from "../stores/ui.svelte";
+  import { pushToast, ui } from "../stores/ui.svelte";
   import { formatDuration, type SearchResults } from "../types";
   import CachedImage from "../components/common/CachedImage.svelte";
   import ShelfRow from "../components/library/ShelfRow.svelte";
@@ -31,8 +31,9 @@
     loading = true;
     try {
       results = await api.searchCatalog(q.trim(), 20);
-    } catch {
+    } catch (e: any) {
       results = null;
+      pushToast(e?.message ?? "Search failed", "warn");
     } finally {
       loading = false;
     }

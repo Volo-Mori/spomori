@@ -232,6 +232,7 @@ async fn live_ytm_resolve_and_symphonia_decode() {
                 output_rate: 48_000,
                 start_position_ms: 0,
                 gain_linear: 1.0,
+                trim_silence: false,
             },
             &mut pcm_tx,
             cancel_t,

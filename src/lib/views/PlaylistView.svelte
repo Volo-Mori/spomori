@@ -92,6 +92,22 @@
     }
   }
 
+  async function dedupeAll() {
+    if (!uri) return;
+    try {
+      const rep = await api.dedupePlaylist(uri);
+      if (rep.removedCount > 0) {
+        pushToast(`Removed ${rep.removedCount} duplicate${rep.removedCount === 1 ? "" : "s"}`);
+        await load(false);
+        await refreshLibrary();
+      } else {
+        pushToast("No duplicates found", "info");
+      }
+    } catch (e: any) {
+      pushToast(e?.message ?? "Deduplicate failed", "error");
+    }
+  }
+
   async function delPlaylist() {
     if (!uri) return;
     await api.deletePlaylist(uri);
@@ -142,6 +158,13 @@
             title="Download playlist offline"
           >
             <Download class="w-4 h-4" />
+          </button>
+          <button
+            onclick={dedupeAll}
+            class="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white cursor-pointer"
+            title="Remove exact & normalized duplicates"
+          >
+            Dedupe
           </button>
         {/if}
         {#if uri && summary?.source === "spotify"}

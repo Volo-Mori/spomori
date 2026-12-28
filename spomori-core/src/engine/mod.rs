@@ -12,11 +12,13 @@ use tokio::sync::broadcast;
 
 use crate::audio::decoder::{run_decode_loop, DecodeParams};
 use crate::audio::eq::compute_band_coeffs;
-use crate::audio::http_source::HttpRangeMediaSource;
+use crate::audio::http_source::{prewarm_first_bytes, HttpRangeMediaSource};
 use crate::audio::mixer::RtDspCmd;
 use crate::audio::output::AudioSink;
+use crate::audio::spectrum::SpectrumTap;
+use crate::audio::sponsorblock::{fetch_music_offtopic_segments, next_skip_target, SkipSegment};
 use crate::cache::UnifiedCacheManager;
-use crate::db::{state_repo, tracks_repo, Database};
+use crate::db::{extras_repo, state_repo, tracks_repo, Database};
 use crate::domain::{
     db_to_linear, AppSettings, DspPreset, DspStudioConfig, EqConfig, PlaybackSnapshot,
     PlaybackStatus, PlayerCommand, PlayerEvent, QueueEntry, QueueSummary, SleepTimerMode,
@@ -46,6 +48,8 @@ pub struct PlaybackEngine {
     consecutive_errors: Arc<AtomicU64>,
     active_decoded_frames: Arc<AtomicU64>,
     active_duration_ms: Arc<AtomicU64>,
+    active_skip_segments: Arc<Mutex<Vec<SkipSegment>>>,
+    ban_skip_depth: Arc<AtomicU64>,
 }
 
 struct EngineState {
@@ -146,6 +150,8 @@ impl PlaybackEngine {
             consecutive_errors: Arc::new(AtomicU64::new(0)),
             active_decoded_frames: Arc::new(AtomicU64::new(0)),
             active_duration_ms: Arc::new(AtomicU64::new(0)),
+            active_skip_segments: Arc::new(Mutex::new(Vec::new())),
+            ban_skip_depth: Arc::new(AtomicU64::new(0)),
         });
 
         engine.spawn_ticker();
@@ -163,6 +169,16 @@ impl PlaybackEngine {
 
     pub fn list_queues(&self) -> Vec<QueueSummary> {
         self.state.lock().unwrap().queue.list_workspaces()
+    }
+
+    pub fn spectrum_tap(&self) -> Option<Arc<SpectrumTap>> {
+        self.sink.lock().unwrap().as_ref().map(|s| s.spectrum_tap.clone())
+    }
+
+    pub fn set_spectrum_active(&self, active: bool) {
+        if let Some(tap) = self.spectrum_tap() {
+            tap.set_active(active);
+        }
     }
 
     pub fn set_dsp(&self, config: DspStudioConfig) -> Result<DspStudioConfig, CoreError> {
@@ -666,7 +682,7 @@ impl PlaybackEngine {
         if dur_ms == 0 || pos_ms >= dur_ms {
             return;
         }
-        let (crossfade_secs, next_uri, prefer_opus, budget_bytes, replaygain_on, looping) = {
+        let (crossfade_secs, next_uri, prefer_opus, budget_bytes, replaygain_on, trim_silence, looping) = {
             let st = self.state.lock().unwrap();
             let next = st.queue.lookahead(1).into_iter().next();
             let is_loop = st.snapshot.loop_a_ms.is_some() && st.snapshot.loop_b_ms.is_some();
@@ -676,6 +692,7 @@ impl PlaybackEngine {
                 st.settings.prefer_opus,
                 st.settings.cache_budget_mb * 1024 * 1024,
                 st.settings.replaygain_enabled,
+                st.settings.trim_silence,
                 is_loop,
             )
         };
@@ -721,8 +738,16 @@ impl PlaybackEngine {
             let Some(track) = engine.db.read(|c| tracks_repo::get_track(c, &target_uri)).ok().flatten() else {
                 return;
             };
-            let cached = engine.cache.lookup_audio_file(&track.uri).ok().flatten();
-            let remote_resolved = if cached.is_none() {
+            if engine.db.read(|c| extras_repo::is_track_banned(c, &track)).unwrap_or(false) {
+                return;
+            }
+            let is_local = track.source == "local" || track.uri.starts_with("local://");
+            let cached = if is_local {
+                None
+            } else {
+                engine.cache.lookup_audio_file(&track.uri).ok().flatten()
+            };
+            let remote_resolved = if !is_local && cached.is_none() {
                 let Ok(m) = engine.matcher.resolve_or_match(&track).await else { return };
                 engine.ytm.resolve_stream(&m.ytm_video_id, prefer_opus).await.ok()
             } else {
@@ -754,7 +779,12 @@ impl PlaybackEngine {
                     sink_d.telemetry.deck_b_finished.store(false, Ordering::Release);
                 }
                 let (src, hint_ext, gain_linear): (Box<dyn symphonia_core::io::MediaSource>, Option<String>, f32) =
-                    if let Some((path, mime)) = cached {
+                    if is_local {
+                        let p = std::path::Path::new(&track.source_id);
+                        let Ok(f) = std::fs::File::open(p) else { return };
+                        let ext = p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase());
+                        (Box::new(f), ext, 1.0)
+                    } else if let Some((path, mime)) = cached {
                         let Ok(f) = std::fs::File::open(&path) else { return };
                         let ext = if mime.contains("webm") { "webm" } else { "m4a" };
                         let rg = if replaygain_on { track.replaygain_db.unwrap_or(0.0).clamp(-12.0, 6.0) } else { 0.0 };
@@ -776,7 +806,7 @@ impl PlaybackEngine {
                     };
                 let _ = run_decode_loop(
                     src,
-                    DecodeParams { hint_ext, output_rate, start_position_ms: 0, gain_linear },
+                    DecodeParams { hint_ext, output_rate, start_position_ms: 0, gain_linear, trim_silence },
                     &mut pcm_tx,
                     cancel.clone(),
                     dec_dummy,
@@ -831,7 +861,26 @@ impl PlaybackEngine {
             return;
         };
 
-        let (prefer_opus, budget_bytes, replaygain_on, ctx_uri, lookahead) = {
+        // Universal Trashbin: auto-skip banned tracks/artists with cycle guard
+        if self.db.read(|c| extras_repo::is_track_banned(c, &track)).unwrap_or(false) {
+            let q_len = self.state.lock().unwrap().queue.entries.len() as u64;
+            let skips = self.ban_skip_depth.fetch_add(1, Ordering::Relaxed) + 1;
+            if skips <= q_len.max(1) {
+                let _ = self.dispatch(PlayerCommand::Next);
+            } else {
+                self.ban_skip_depth.store(0, Ordering::Relaxed);
+                self.stop_playback();
+                let _ = self.events.send(PlayerEvent::Warning {
+                    code: "all_banned".into(),
+                    message: "All queued tracks are banned in Trashbin.".into(),
+                });
+            }
+            return;
+        }
+        self.ban_skip_depth.store(0, Ordering::Relaxed);
+        self.active_skip_segments.lock().unwrap().clear();
+
+        let (prefer_opus, budget_bytes, replaygain_on, trim_silence, sb_enabled, ctx_uri, lookahead) = {
             let mut st = self.state.lock().unwrap();
             st.snapshot.status = PlaybackStatus::Buffering;
             st.snapshot.current_track = Some(track.clone());
@@ -843,6 +892,8 @@ impl PlaybackEngine {
                 st.settings.prefer_opus,
                 st.settings.cache_budget_mb * 1024 * 1024,
                 st.settings.replaygain_enabled,
+                st.settings.trim_silence,
+                st.settings.sponsorblock_enabled,
                 st.snapshot.context_uri.clone(),
                 st.queue.lookahead(2),
             )
@@ -862,8 +913,15 @@ impl PlaybackEngine {
 
         let engine = self.clone();
         self.rt.spawn(async move {
-            // 1. Check unified cache first (offline / pinned / previously streamed)
-            let cached_file = engine.cache.lookup_audio_file(&track.uri).ok().flatten();
+            let is_local = track.source == "local" || track.uri.starts_with("local://");
+            // 1. Check local file or unified cache first (offline / pinned / previously streamed)
+            let cached_file = if is_local {
+                let p = std::path::PathBuf::from(&track.source_id);
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                Some((p, ext))
+            } else {
+                engine.cache.lookup_audio_file(&track.uri).ok().flatten()
+            };
 
             let (video_id, stream_opt) = if let Some((path, mime)) = cached_file {
                 (None, Some((path, mime)))
@@ -888,6 +946,31 @@ impl PlaybackEngine {
                 }
                 (Some(matched.ytm_video_id), None)
             };
+
+            // SponsorBlock music_offtopic lookup (non-blocking, SQLite cached)
+            if sb_enabled && !is_local {
+                if let Some(vid) = video_id.clone().or_else(|| track.matched_video_id.clone()) {
+                    let eng_sb = engine.clone();
+                    let cancel_sb = cancel.clone();
+                    engine.rt.spawn(async move {
+                        let segs = match eng_sb.db.read(|c| extras_repo::get_sponsorblock_segments(c, &vid)) {
+                            Ok(Some(cached_s)) => cached_s,
+                            _ => {
+                                let fetched = fetch_music_offtopic_segments(&eng_sb.http, &vid)
+                                    .await
+                                    .unwrap_or_default();
+                                let _ = eng_sb.db.write(|c| {
+                                    extras_repo::put_sponsorblock_segments(c, &vid, &fetched)
+                                });
+                                fetched
+                            }
+                        };
+                        if !cancel_sb.load(Ordering::Acquire) {
+                            *eng_sb.active_skip_segments.lock().unwrap() = segs;
+                        }
+                    });
+                }
+            }
 
             let sink = match engine.ensure_sink() {
                 Ok(s) => s,
@@ -934,14 +1017,30 @@ impl PlaybackEngine {
             }
             engine.emit_state();
 
-            // Pre-resolve next 2 queue tracks in background (5A Just-in-Time + 2-track lookahead)
+            // Pre-resolve next 2 queue tracks AND 512 KiB pre-warm the very next track for 0 ms start
             let eng_la = engine.clone();
             engine.rt.spawn(async move {
-                for next_uri in lookahead {
+                for (idx, next_uri) in lookahead.into_iter().enumerate() {
                     if let Ok(Some(nt)) = eng_la.db.read(|c| tracks_repo::get_track(c, &next_uri)) {
+                        if nt.source == "local" || nt.uri.starts_with("local://") {
+                            continue;
+                        }
+                        if eng_la.db.read(|c| extras_repo::is_track_banned(c, &nt)).unwrap_or(false) {
+                            continue;
+                        }
                         if eng_la.cache.lookup_audio_file(&nt.uri).ok().flatten().is_none() {
                             if let Ok(m) = eng_la.matcher.resolve_or_match(&nt).await {
-                                let _ = eng_la.ytm.resolve_stream(&m.ytm_video_id, prefer_opus).await;
+                                if let Ok(stream) = eng_la.ytm.resolve_stream(&m.ytm_video_id, prefer_opus).await {
+                                    if idx == 0 {
+                                        let _ = prewarm_first_bytes(
+                                            &nt.uri,
+                                            &stream,
+                                            &eng_la.cache,
+                                            &eng_la.http,
+                                        )
+                                        .await;
+                                    }
+                                }
                             }
                         }
                     }
@@ -991,13 +1090,19 @@ impl PlaybackEngine {
                             return;
                         }
                     };
-                    let ext = if mime.contains("webm") { "webm" } else { "m4a" };
-                    let rg_db = if replaygain_on {
+                    let ext = if is_local {
+                        mime
+                    } else if mime.contains("webm") {
+                        "webm".to_string()
+                    } else {
+                        "m4a".to_string()
+                    };
+                    let rg_db = if !is_local && replaygain_on {
                         track_rg.unwrap_or(0.0).clamp(-12.0, 6.0)
                     } else {
                         0.0
                     };
-                    (Box::new(file), Some(ext.into()), db_to_linear(rg_db))
+                    (Box::new(file), if ext.is_empty() { None } else { Some(ext) }, db_to_linear(rg_db))
                 } else {
                     let resolved = remote_resolved.unwrap();
                     let ext = if resolved.mime_type.contains("webm") || resolved.mime_type.contains("opus") {
@@ -1043,6 +1148,7 @@ impl PlaybackEngine {
                         output_rate,
                         start_position_ms: start_ms,
                         gain_linear,
+                        trim_silence,
                     },
                     &mut pcm_tx,
                     cancel_dec.clone(),
@@ -1155,6 +1261,20 @@ impl PlaybackEngine {
                 if sleep_action == Some(1) {
                     let _ = engine.dispatch(PlayerCommand::Pause);
                     sink.send_cmd(RtDspCmd::SetFadeMultiplier(1.0));
+                    continue;
+                }
+
+                // SponsorBlock music_offtopic auto-skip check
+                let sb_jump = {
+                    let segs = engine.active_skip_segments.lock().unwrap();
+                    next_skip_target(pos_ms, &segs)
+                };
+                if let Some(target_ms) = sb_jump {
+                    if dur_ms > 0 && target_ms + 1_500 >= dur_ms {
+                        let _ = engine.dispatch(PlayerCommand::Next);
+                    } else {
+                        let _ = engine.dispatch(PlayerCommand::Seek { position_ms: target_ms });
+                    }
                     continue;
                 }
 

@@ -21,6 +21,7 @@ pub enum SortField {
     Album,
     Duration,
     AddedAt,
+    PlayCount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +73,22 @@ pub struct AppSettings {
     pub prefer_opus: bool,
     pub auto_heal_pathfinder: bool,
     pub pathfinder_hash_count: u32,
+    #[serde(default = "default_true")]
+    pub sponsorblock_enabled: bool,
+    #[serde(default)]
+    pub trim_silence: bool,
+    #[serde(default)]
+    pub discord_rpc_enabled: bool,
+    #[serde(default)]
+    pub lastfm_enabled: bool,
+    #[serde(default)]
+    pub listenbrainz_enabled: bool,
+    #[serde(default)]
+    pub local_music_dirs: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -85,6 +102,82 @@ impl Default for AppSettings {
             prefer_opus: true,
             auto_heal_pathfinder: true,
             pathfinder_hash_count: 109,
+            sponsorblock_enabled: true,
+            trim_silence: false,
+            discord_rpc_enabled: false,
+            lastfm_enabled: false,
+            listenbrainz_enabled: false,
+            local_music_dirs: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannedItem {
+    pub kind: String, // "track" | "artist"
+    pub item_key: String,
+    pub label: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkItem {
+    pub id: i64,
+    pub track_uri: String,
+    pub track_title: String,
+    pub artists_display: String,
+    pub artwork_url: Option<String>,
+    pub position_ms: u64,
+    pub note: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupeReport {
+    pub removed_count: u32,
+    pub remaining_count: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalScanReport {
+    pub folders_scanned: u32,
+    pub files_found: u32,
+    pub tracks_imported: u32,
+    pub errors: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrappedTopTrack {
+    pub uri: String,
+    pub title: String,
+    pub artists_display: String,
+    pub artwork_url: Option<String>,
+    pub play_count: u32,
+    pub listened_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrappedTopArtist {
+    pub name: String,
+    pub play_count: u32,
+    pub listened_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrappedStats {
+    pub range: String, // "7d" | "30d" | "all"
+    pub total_minutes: u64,
+    pub total_plays: u32,
+    pub current_streak_days: u32,
+    pub hourly_plays: Vec<u32>, // len 24
+    pub top_tracks: Vec<WrappedTopTrack>,
+    pub top_artists: Vec<WrappedTopArtist>,
+    pub most_skipped: Vec<WrappedTopTrack>,
 }

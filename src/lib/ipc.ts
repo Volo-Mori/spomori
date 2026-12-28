@@ -4,7 +4,10 @@ import type {
   AppSettings,
   ArtistDetail,
   AuthStatus,
+  BannedItem,
+  BookmarkItem,
   CacheStats,
+  DedupeReport,
   DspPreset,
   DspStudioConfig,
   EqConfig,
@@ -13,6 +16,7 @@ import type {
   HomeShelf,
   ImportReport,
   LibrarySyncStats,
+  LocalScanReport,
   LyricsDoc,
   MatchCandidate,
   PlaybackSnapshot,
@@ -24,6 +28,7 @@ import type {
   SearchResults,
   TrackWindowPage,
   TrackWindowQuery,
+  WrappedStats,
 } from "./types";
 
 export function formatIpcError(err: unknown, fallback = "Unexpected error"): string {
@@ -130,4 +135,32 @@ export const api = {
     invoke<DspStudioConfig>("set_dsp_config", { config }),
   applyDspPreset: (preset: DspPreset) =>
     invoke<[DspStudioConfig, EqConfig]>("apply_dsp_preset", { preset }),
+
+  // M2B Dark Magic Gold Edition
+  setSpectrumSubscription: (windowLabel: string, active: boolean) =>
+    invoke<void>("set_spectrum_subscription", { windowLabel, active }),
+  banItem: (kind: "track" | "artist", itemKey: string, label: string) =>
+    invoke<void>("ban_item", { kind, itemKey, label }),
+  unbanItem: (kind: "track" | "artist", itemKey: string) =>
+    invoke<void>("unban_item", { kind, itemKey }),
+  listBannedItems: () => invoke<BannedItem[]>("list_banned_items"),
+  addBookmark: (trackUri: string, positionMs: number, note: string) =>
+    invoke<BookmarkItem>("add_bookmark", { trackUri, positionMs, note }),
+  listBookmarks: () => invoke<BookmarkItem[]>("list_bookmarks"),
+  deleteBookmark: (id: number) => invoke<void>("delete_bookmark", { id }),
+  dedupePlaylist: (playlistUri: string) =>
+    invoke<DedupeReport>("dedupe_playlist", { playlistUri }),
+  scanLocalFolders: (dirs?: string[]) =>
+    invoke<LocalScanReport>("scan_local_folders", { dirs: dirs ?? null }),
+  getWrappedStats: (range: "7d" | "30d" | "all") =>
+    invoke<WrappedStats>("get_wrapped_stats", { range }),
+  setScrobbleCredentials: (payload: {
+    provider: "listenbrainz" | "lastfm";
+    token?: string;
+    apiKey?: string;
+    apiSecret?: string;
+    sessionKey?: string;
+  }) => invoke<void>("set_scrobble_credentials", payload),
+  toggleMiniPlayer: () => invoke<boolean>("toggle_mini_player"),
+  closeMiniPlayer: () => invoke<void>("close_mini_player"),
 };

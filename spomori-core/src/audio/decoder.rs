@@ -49,6 +49,22 @@ pub struct DecodeParams {
     pub output_rate: u32,
     pub start_position_ms: u64,
     pub gain_linear: f32,
+    pub trim_silence: bool,
+}
+
+const SILENCE_RMS_THRESHOLD: f32 = 0.003_162_28; // -50 dBFS
+const MAX_LEADING_SILENCE_SECS: u32 = 5;
+
+#[inline]
+pub fn chunk_rms(frames: &[StereoFrame]) -> f32 {
+    if frames.is_empty() {
+        return 0.0;
+    }
+    let mut sum_sq = 0.0_f32;
+    for f in frames {
+        sum_sq += f[0] * f[0] + f[1] * f[1];
+    }
+    (sum_sq / (frames.len() * 2) as f32).sqrt()
 }
 
 struct StereoResampler {
@@ -156,6 +172,9 @@ pub fn run_decode_loop(
     let mut resampler = StereoResampler::new(src_rate, params.output_rate);
     let mut scratch_in: Vec<StereoFrame> = Vec::with_capacity(2048);
     let mut scratch_out: Vec<StereoFrame> = Vec::with_capacity(2048);
+    let mut trimming_leading = params.trim_silence && params.start_position_ms == 0;
+    let max_trim_frames = (src_rate * MAX_LEADING_SILENCE_SECS) as usize;
+    let mut trimmed_frames = 0usize;
 
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -191,6 +210,24 @@ pub fn run_decode_loop(
             }
             scratch_in.drain(..leading_trim);
             leading_trim = 0;
+        }
+
+        if trimming_leading {
+            if let Some(first_loud) = scratch_in
+                .chunks(64)
+                .position(|c| chunk_rms(c) >= SILENCE_RMS_THRESHOLD)
+            {
+                let drop_n = first_loud * 64;
+                if drop_n > 0 {
+                    scratch_in.drain(..drop_n);
+                }
+                trimming_leading = false;
+            } else if trimmed_frames + scratch_in.len() >= max_trim_frames {
+                trimming_leading = false;
+            } else {
+                trimmed_frames += scratch_in.len();
+                continue;
+            }
         }
 
         let to_push: &[StereoFrame] = if let Some(rs) = resampler.as_mut() {

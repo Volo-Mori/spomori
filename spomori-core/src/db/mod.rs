@@ -1,4 +1,5 @@
 pub mod cache_repo;
+pub mod extras_repo;
 pub mod matches_repo;
 pub mod migrations;
 pub mod playlists_repo;

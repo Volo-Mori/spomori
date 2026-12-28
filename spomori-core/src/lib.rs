@@ -5,6 +5,8 @@ pub mod domain;
 pub mod engine;
 pub mod error;
 pub mod importer;
+pub mod integrations;
+pub mod library;
 pub mod lyrics;
 pub mod matcher;
 pub mod ports;
@@ -20,11 +22,12 @@ use tokio::sync::broadcast;
 
 use cache::downloader::DownloadManager;
 use cache::UnifiedCacheManager;
-use db::{playlists_repo, state_repo, tracks_repo, Database};
+use db::{extras_repo, playlists_repo, state_repo, tracks_repo, Database};
 use domain::{
-    AlbumDetail, AppSettings, ArtistDetail, AuthStatus, CacheStats, FollowedArtist, HomeShelf,
-    ImportReport, LibrarySyncStats, LyricsDoc, MatchCandidate, PlaylistSummary, PlayerEvent,
-    SavedAlbum, SearchResults, TrackWindowPage, TrackWindowQuery,
+    AlbumDetail, AppSettings, ArtistDetail, AuthStatus, BannedItem, BookmarkItem, CacheStats,
+    DedupeReport, FollowedArtist, HomeShelf, ImportReport, LibrarySyncStats, LocalScanReport,
+    LyricsDoc, MatchCandidate, PlaylistSummary, PlayerEvent, SavedAlbum, SearchResults,
+    TrackWindowPage, TrackWindowQuery, WrappedStats,
 };
 use engine::PlaybackEngine;
 use error::CoreError;
@@ -82,6 +85,7 @@ impl SpomoriRuntime {
             cache.clone(),
             matcher.clone(),
             ytm.clone(),
+            lyrics.clone(),
             http.clone(),
             rt.clone(),
             events.clone(),
@@ -366,6 +370,49 @@ impl SpomoriRuntime {
     pub fn clear_ephemeral_cache(&self) -> Result<CacheStats, CoreError> {
         let s = self.get_settings()?;
         self.cache.clear_ephemeral(s.cache_budget_mb * 1024 * 1024)
+    }
+
+    // --- M2B Power-User Library & Analytics ---
+
+    pub fn ban_item(&self, kind: &str, item_key: &str, label: &str) -> Result<(), CoreError> {
+        self.db.write(|c| extras_repo::ban_item(c, kind, item_key, label))
+    }
+
+    pub fn unban_item(&self, kind: &str, item_key: &str) -> Result<(), CoreError> {
+        self.db.write(|c| extras_repo::unban_item(c, kind, item_key))
+    }
+
+    pub fn list_banned_items(&self) -> Result<Vec<BannedItem>, CoreError> {
+        self.db.read(extras_repo::list_banned_items)
+    }
+
+    pub fn add_bookmark(&self, track_uri: &str, position_ms: u64, note: &str) -> Result<BookmarkItem, CoreError> {
+        self.db.write(|c| extras_repo::add_bookmark(c, track_uri, position_ms, note))
+    }
+
+    pub fn list_bookmarks(&self) -> Result<Vec<BookmarkItem>, CoreError> {
+        self.db.read(extras_repo::list_bookmarks)
+    }
+
+    pub fn delete_bookmark(&self, id: i64) -> Result<(), CoreError> {
+        self.db.write(|c| extras_repo::delete_bookmark(c, id))
+    }
+
+    pub fn dedupe_playlist(&self, playlist_uri: &str) -> Result<DedupeReport, CoreError> {
+        self.db.write(|c| extras_repo::dedupe_playlist(c, playlist_uri))
+    }
+
+    pub fn scan_local_folders(&self, dirs: Option<Vec<String>>) -> Result<LocalScanReport, CoreError> {
+        let target_dirs = if let Some(d) = dirs {
+            d
+        } else {
+            self.get_settings()?.local_music_dirs
+        };
+        library::local_scanner::scan_local_folders(&self.db, &target_dirs)
+    }
+
+    pub fn get_wrapped_stats(&self, range: &str) -> Result<WrappedStats, CoreError> {
+        self.db.read(|c| extras_repo::get_wrapped_stats(c, range))
     }
 }
 

@@ -6,10 +6,13 @@
   import RightDrawer from "./lib/components/layout/RightDrawer.svelte";
   import Sidebar from "./lib/components/layout/Sidebar.svelte";
   import TopBar from "./lib/components/layout/TopBar.svelte";
+  import BookmarksPanel from "./lib/components/modals/BookmarksPanel.svelte";
+  import CinemaOverlay from "./lib/components/modals/CinemaOverlay.svelte";
   import EqPanel from "./lib/components/modals/EqPanel.svelte";
   import FixMatchModal from "./lib/components/modals/FixMatchModal.svelte";
   import ImporterModal from "./lib/components/modals/ImporterModal.svelte";
   import QuickJumpModal from "./lib/components/modals/QuickJumpModal.svelte";
+  import { api } from "./lib/ipc";
   import { initLibraryStore, library } from "./lib/stores/library.svelte";
   import { initPlayerStore, sendCmd } from "./lib/stores/player.svelte";
   import { currentRoute, navigate } from "./lib/stores/router.svelte";
@@ -17,11 +20,16 @@
   import AlbumView from "./lib/views/AlbumView.svelte";
   import ArtistView from "./lib/views/ArtistView.svelte";
   import HomeView from "./lib/views/HomeView.svelte";
+  import MiniPlayer from "./lib/views/MiniPlayer.svelte";
   import PlaylistView from "./lib/views/PlaylistView.svelte";
   import SearchView from "./lib/views/SearchView.svelte";
   import SettingsView from "./lib/views/SettingsView.svelte";
+  import WrappedView from "./lib/views/WrappedView.svelte";
 
+  const isMiniWindow = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("window") === "mini";
   let route = $derived(currentRoute());
+  let cinemaOpen = $state(false);
+  let bookmarksOpen = $state(false);
 
   onMount(() => {
     initPlayerStore();
@@ -38,11 +46,28 @@
         ui.quickJumpOpen = !ui.quickJumpOpen;
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        bookmarksOpen = !bookmarksOpen;
+        return;
+      }
+      if (e.altKey && e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        api.toggleMiniPlayer().catch(() => {});
+        return;
+      }
       if (e.key === "Escape") {
         ui.quickJumpOpen = false;
         ui.eqOpen = false;
         ui.importerOpen = false;
         ui.fixMatchTrack = null;
+        cinemaOpen = false;
+        bookmarksOpen = false;
+        return;
+      }
+      if (!inInput && e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        cinemaOpen = !cinemaOpen;
         return;
       }
       if (!inInput && e.code === "Space") {
@@ -55,6 +80,9 @@
   });
 </script>
 
+{#if isMiniWindow}
+  <MiniPlayer />
+{:else}
 <div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden">
   <!-- Main Three-Pane Workspace -->
   <div class="flex-1 min-h-0 flex gap-2 p-2 pb-0">
@@ -110,6 +138,10 @@
           <AlbumView uri={route.uri} />
         {:else if route.view === "artist"}
           <ArtistView uri={route.uri} />
+        {:else if route.view === "wrapped"}
+          <div class="h-full overflow-y-auto">
+            <WrappedView />
+          </div>
         {:else if route.view === "settings"}
           <SettingsView />
         {/if}
@@ -127,5 +159,8 @@
   <FixMatchModal />
   <ImporterModal />
   <EqPanel />
+  <CinemaOverlay open={cinemaOpen} onclose={() => (cinemaOpen = false)} />
+  <BookmarksPanel open={bookmarksOpen} onclose={() => (bookmarksOpen = false)} />
   <ToastHost />
 </div>
+{/if}

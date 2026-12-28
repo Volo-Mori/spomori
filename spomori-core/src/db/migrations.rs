@@ -158,7 +158,31 @@ pub fn run(conn: &Connection) -> Result<(), CoreError> {
             key              TEXT PRIMARY KEY,
             value_json       TEXT NOT NULL,
             updated_at       INTEGER NOT NULL
-        );",
+        );
+
+        CREATE TABLE IF NOT EXISTS sponsorblock_segments (
+            video_id         TEXT PRIMARY KEY,
+            segments_json    TEXT NOT NULL,
+            fetched_at       INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS banned_items (
+            kind             TEXT NOT NULL,
+            item_key         TEXT NOT NULL,
+            label            TEXT NOT NULL DEFAULT '',
+            created_at       INTEGER NOT NULL,
+            PRIMARY KEY (kind, item_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS bookmarks (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_uri        TEXT NOT NULL REFERENCES tracks(uri) ON DELETE CASCADE,
+            position_ms      INTEGER NOT NULL,
+            note             TEXT NOT NULL DEFAULT '',
+            created_at       INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bookmarks_track ON bookmarks(track_uri);
+        CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON bookmarks(created_at DESC);",
     )?;
 
     seed_pathfinder_hashes(conn)?;

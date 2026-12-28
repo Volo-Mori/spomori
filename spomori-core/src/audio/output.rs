@@ -8,6 +8,7 @@ use cpal::{SampleFormat, Stream, StreamConfig};
 use rtrb::{Producer, RingBuffer};
 
 use super::mixer::{DualDeckMixer, RtDspCmd, RtTelemetry, StereoFrame};
+use super::spectrum::SpectrumTap;
 use crate::domain::{DspStudioConfig, EqConfig};
 use crate::error::CoreError;
 
@@ -22,6 +23,7 @@ pub struct AudioSink {
     pub deck_a_tx: Arc<Mutex<Producer<StereoFrame>>>,
     pub deck_b_tx: Arc<Mutex<Producer<StereoFrame>>>,
     pub telemetry: Arc<RtTelemetry>,
+    pub spectrum_tap: Arc<SpectrumTap>,
     pub device_failed: Arc<AtomicBool>,
 }
 
@@ -53,8 +55,10 @@ impl AudioSink {
         let device_failed = Arc::new(AtomicBool::new(false));
         let failed_flag = device_failed.clone();
 
+        let (spectrum_tap, spec_active, spec_tx) = SpectrumTap::new_pair(sample_rate);
         let mut mixer =
             DualDeckMixer::with_dsp(a_rx, b_rx, cmd_rx, telemetry.clone(), sample_rate, initial_eq, initial_dsp);
+        mixer.set_spectrum_tap(spec_active, spec_tx);
         let ch_count = channels as usize;
 
         let err_fn = move |err| {
@@ -120,6 +124,7 @@ impl AudioSink {
             deck_a_tx: Arc::new(Mutex::new(a_tx)),
             deck_b_tx: Arc::new(Mutex::new(b_tx)),
             telemetry,
+            spectrum_tap,
             device_failed,
         })
     }

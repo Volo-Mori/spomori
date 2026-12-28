@@ -1,0 +1,578 @@
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Datelike, Local, Timelike};
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::audio::sponsorblock::SkipSegment;
+use crate::domain::{
+    BannedItem, BookmarkItem, DedupeReport, Track, WrappedStats, WrappedTopArtist, WrappedTopTrack,
+};
+use crate::error::CoreError;
+use crate::matcher::normalize::normalize_text;
+
+use super::now_ms;
+
+// --- SponsorBlock Cache ---
+
+pub fn get_sponsorblock_segments(
+    conn: &Connection,
+    video_id: &str,
+) -> Result<Option<Vec<SkipSegment>>, CoreError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT segments_json FROM sponsorblock_segments WHERE video_id = ?1",
+            params![video_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(json) => Ok(Some(serde_json::from_str(&json).unwrap_or_default())),
+        None => Ok(None),
+    }
+}
+
+pub fn put_sponsorblock_segments(
+    conn: &Connection,
+    video_id: &str,
+    segments: &[SkipSegment],
+) -> Result<(), CoreError> {
+    let json = serde_json::to_string(segments)?;
+    conn.execute(
+        "INSERT INTO sponsorblock_segments (video_id, segments_json, fetched_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(video_id) DO UPDATE SET
+            segments_json = excluded.segments_json,
+            fetched_at = excluded.fetched_at",
+        params![video_id, json, now_ms()],
+    )?;
+    Ok(())
+}
+
+// --- Universal Trashbin (Global Auto-Skip) ---
+
+pub fn ban_item(conn: &Connection, kind: &str, item_key: &str, label: &str) -> Result<(), CoreError> {
+    let norm_kind = if kind == "artist" { "artist" } else { "track" };
+    let key = if norm_kind == "artist" {
+        normalize_text(item_key)
+    } else {
+        item_key.trim().to_string()
+    };
+    if key.is_empty() {
+        return Err(CoreError::InvalidInput("empty ban key".into()));
+    }
+    conn.execute(
+        "INSERT INTO banned_items (kind, item_key, label, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(kind, item_key) DO UPDATE SET label = excluded.label",
+        params![norm_kind, key, label.trim(), now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn unban_item(conn: &Connection, kind: &str, item_key: &str) -> Result<(), CoreError> {
+    let norm_kind = if kind == "artist" { "artist" } else { "track" };
+    let key = if norm_kind == "artist" {
+        normalize_text(item_key)
+    } else {
+        item_key.trim().to_string()
+    };
+    conn.execute(
+        "DELETE FROM banned_items WHERE kind = ?1 AND item_key = ?2",
+        params![norm_kind, key],
+    )?;
+    Ok(())
+}
+
+pub fn list_banned_items(conn: &Connection) -> Result<Vec<BannedItem>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT kind, item_key, label, created_at
+         FROM banned_items ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(BannedItem {
+            kind: r.get(0)?,
+            item_key: r.get(1)?,
+            label: r.get(2)?,
+            created_at: r.get(3)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn is_track_banned(conn: &Connection, track: &Track) -> Result<bool, CoreError> {
+    let hit_track: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM banned_items WHERE kind = 'track' AND item_key = ?1 LIMIT 1",
+            params![track.uri],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if hit_track.is_some() {
+        return Ok(true);
+    }
+    for artist in &track.artists {
+        let key = normalize_text(&artist.name);
+        if key.is_empty() {
+            continue;
+        }
+        let hit: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM banned_items WHERE kind = 'artist' AND item_key = ?1 LIMIT 1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    let disp_key = normalize_text(&track.artists_display);
+    if !disp_key.is_empty() {
+        let hit: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM banned_items WHERE kind = 'artist' AND item_key = ?1 LIMIT 1",
+                params![disp_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// --- Timestamp Bookmarks ---
+
+pub fn add_bookmark(
+    conn: &Connection,
+    track_uri: &str,
+    position_ms: u64,
+    note: &str,
+) -> Result<BookmarkItem, CoreError> {
+    let ts = now_ms();
+    conn.execute(
+        "INSERT INTO bookmarks (track_uri, position_ms, note, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![track_uri, position_ms as i64, note.trim(), ts],
+    )?;
+    let id = conn.last_insert_rowid();
+    let (title, artists_display, artwork_url): (String, String, Option<String>) = conn
+        .query_row(
+            "SELECT title, artists_display, artwork_url FROM tracks WHERE uri = ?1",
+            params![track_uri],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or_else(|_| (track_uri.to_string(), String::new(), None));
+    Ok(BookmarkItem {
+        id,
+        track_uri: track_uri.to_string(),
+        track_title: title,
+        artists_display,
+        artwork_url,
+        position_ms,
+        note: note.trim().to_string(),
+        created_at: ts,
+    })
+}
+
+pub fn list_bookmarks(conn: &Connection) -> Result<Vec<BookmarkItem>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT b.id, b.track_uri, COALESCE(t.title, b.track_uri), COALESCE(t.artists_display, ''),
+                t.artwork_url, b.position_ms, b.note, b.created_at
+         FROM bookmarks b
+         LEFT JOIN tracks t ON t.uri = b.track_uri
+         ORDER BY b.created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(BookmarkItem {
+            id: r.get(0)?,
+            track_uri: r.get(1)?,
+            track_title: r.get(2)?,
+            artists_display: r.get(3)?,
+            artwork_url: r.get(4)?,
+            position_ms: r.get::<_, i64>(5)?.max(0) as u64,
+            note: r.get(6)?,
+            created_at: r.get(7)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn delete_bookmark(conn: &Connection, id: i64) -> Result<(), CoreError> {
+    conn.execute("DELETE FROM bookmarks WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+// --- 1-Click Playlist Deduplicator ---
+
+pub fn dedupe_playlist(conn: &mut Connection, playlist_uri: &str) -> Result<DedupeReport, CoreError> {
+    let tx = conn.transaction()?;
+    let rows: Vec<(String, String, String, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT pi.track_uri, COALESCE(t.title_norm, ''), COALESCE(t.artists_norm, ''), pi.added_at
+             FROM playlist_items pi
+             LEFT JOIN tracks t ON t.uri = pi.track_uri
+             WHERE pi.playlist_uri = ?1
+             ORDER BY pi.position ASC",
+        )?;
+        let iter = stmt.query_map(params![playlist_uri], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        let mut v = Vec::new();
+        for item in iter {
+            v.push(item?);
+        }
+        v
+    };
+
+    let original_len = rows.len() as u32;
+    let mut seen_uri = HashSet::new();
+    let mut seen_norm = HashSet::new();
+    let mut keep: Vec<(String, i64)> = Vec::with_capacity(rows.len());
+
+    for (uri, title_norm, artists_norm, added_at) in rows {
+        let exact_dup = !seen_uri.insert(uri.clone());
+        let base_title = strip_edition_suffix(&title_norm);
+        let norm_key = if !base_title.is_empty() {
+            Some(format!("{base_title}||{artists_norm}"))
+        } else {
+            None
+        };
+        let norm_dup = norm_key
+            .as_ref()
+            .is_some_and(|k| !seen_norm.insert(k.clone()));
+        if !exact_dup && !norm_dup {
+            keep.push((uri, added_at));
+        }
+    }
+
+    let remaining = keep.len() as u32;
+    let removed = original_len.saturating_sub(remaining);
+
+    if removed > 0 {
+        tx.execute(
+            "DELETE FROM playlist_items WHERE playlist_uri = ?1",
+            params![playlist_uri],
+        )?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO playlist_items (playlist_uri, position, track_uri, added_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (idx, (uri, added_at)) in keep.iter().enumerate() {
+                stmt.execute(params![playlist_uri, idx as i64, uri, added_at])?;
+            }
+        }
+        tx.execute(
+            "UPDATE playlists SET track_count = ?1, updated_at = ?2 WHERE uri = ?3",
+            params![remaining as i64, now_ms(), playlist_uri],
+        )?;
+    }
+
+    tx.commit()?;
+    Ok(DedupeReport {
+        removed_count: removed,
+        remaining_count: remaining,
+    })
+}
+
+fn strip_edition_suffix(title_norm: &str) -> &str {
+    let mut s = title_norm.trim();
+    for suffix in &[
+        "remastered",
+        "remaster",
+        "deluxe edition",
+        "radio edit",
+        "explicit",
+        "clean",
+        "single version",
+        "album version",
+    ] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim_end();
+        }
+    }
+    s
+}
+
+// --- Wrapped Anytime Analytics ---
+
+pub fn get_wrapped_stats(conn: &Connection, range: &str) -> Result<WrappedStats, CoreError> {
+    let now = now_ms();
+    let (norm_range, since_ms): (&str, i64) = match range {
+        "7d" => ("7d", now - 7 * 86_400_000),
+        "30d" => ("30d", now - 30 * 86_400_000),
+        _ => ("all", 0),
+    };
+
+    let mut stmt = conn.prepare(
+        "SELECT h.track_uri, h.played_at, h.listened_ms, h.completed,
+                COALESCE(t.title, h.track_uri), COALESCE(t.artists_display, 'Unknown Artist'), t.artwork_url
+         FROM play_history h
+         LEFT JOIN tracks t ON t.uri = h.track_uri
+         WHERE h.played_at >= ?1
+         ORDER BY h.played_at DESC",
+    )?;
+
+    let mut total_ms: u64 = 0;
+    let mut total_plays: u32 = 0;
+    let mut hourly = vec![0u32; 24];
+    let mut active_days: HashSet<(i32, u32)> = HashSet::new();
+
+    struct TrackAgg {
+        title: String,
+        artists_display: String,
+        artwork_url: Option<String>,
+        plays: u32,
+        ms: u64,
+        skips: u32,
+    }
+    let mut track_map: HashMap<String, TrackAgg> = HashMap::new();
+    let mut artist_map: HashMap<String, (u32, u64)> = HashMap::new();
+
+    let rows = stmt.query_map(params![since_ms], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?.max(0) as u64,
+            r.get::<_, i64>(3)? != 0,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+
+    for row in rows {
+        let (uri, played_at, listened_ms, completed, title, artists_display, artwork_url) = row?;
+        total_ms += listened_ms;
+        total_plays += 1;
+
+        if let Some(dt) = DateTime::from_timestamp_millis(played_at) {
+            let local_dt = dt.with_timezone(&Local);
+            let hr = local_dt.hour() as usize;
+            if hr < 24 {
+                hourly[hr] += 1;
+            }
+            active_days.insert((local_dt.year(), local_dt.ordinal()));
+        }
+
+        let is_skip = !completed && listened_ms < 30_000;
+        let agg = track_map.entry(uri).or_insert_with(|| TrackAgg {
+            title,
+            artists_display: artists_display.clone(),
+            artwork_url,
+            plays: 0,
+            ms: 0,
+            skips: 0,
+        });
+        agg.plays += 1;
+        agg.ms += listened_ms;
+        if is_skip {
+            agg.skips += 1;
+        }
+
+        let primary_artist = artists_display
+            .split(',')
+            .next()
+            .unwrap_or(&artists_display)
+            .trim()
+            .to_string();
+        if !primary_artist.is_empty() {
+            let e = artist_map.entry(primary_artist).or_insert((0, 0));
+            e.0 += 1;
+            e.1 += listened_ms;
+        }
+    }
+
+    // Current consecutive day streak ending today or yesterday
+    let today = Local::now().date_naive();
+    let mut streak = 0u32;
+    let mut cursor = today;
+    if !active_days.contains(&(cursor.year(), cursor.ordinal())) {
+        if let Some(yest) = cursor.pred_opt() {
+            cursor = yest;
+        }
+    }
+    while active_days.contains(&(cursor.year(), cursor.ordinal())) {
+        streak += 1;
+        match cursor.pred_opt() {
+            Some(prev) => cursor = prev,
+            None => break,
+        }
+    }
+
+    let mut top_tracks: Vec<WrappedTopTrack> = track_map
+        .iter()
+        .map(|(uri, a)| WrappedTopTrack {
+            uri: uri.clone(),
+            title: a.title.clone(),
+            artists_display: a.artists_display.clone(),
+            artwork_url: a.artwork_url.clone(),
+            play_count: a.plays,
+            listened_ms: a.ms,
+        })
+        .collect();
+    top_tracks.sort_by(|a, b| b.listened_ms.cmp(&a.listened_ms).then_with(|| b.play_count.cmp(&a.play_count)));
+    top_tracks.truncate(10);
+
+    let mut most_skipped: Vec<WrappedTopTrack> = track_map
+        .iter()
+        .filter(|(_, a)| a.skips > 0)
+        .map(|(uri, a)| WrappedTopTrack {
+            uri: uri.clone(),
+            title: a.title.clone(),
+            artists_display: a.artists_display.clone(),
+            artwork_url: a.artwork_url.clone(),
+            play_count: a.skips,
+            listened_ms: a.ms,
+        })
+        .collect();
+    most_skipped.sort_by(|a, b| b.play_count.cmp(&a.play_count));
+    most_skipped.truncate(10);
+
+    let mut top_artists: Vec<WrappedTopArtist> = artist_map
+        .into_iter()
+        .map(|(name, (play_count, listened_ms))| WrappedTopArtist {
+            name,
+            play_count,
+            listened_ms,
+        })
+        .collect();
+    top_artists.sort_by(|a, b| b.listened_ms.cmp(&a.listened_ms).then_with(|| b.play_count.cmp(&a.play_count)));
+    top_artists.truncate(10);
+
+    Ok(WrappedStats {
+        range: norm_range.to_string(),
+        total_minutes: total_ms / 60_000,
+        total_plays,
+        current_streak_days: streak,
+        hourly_plays: hourly,
+        top_tracks,
+        top_artists,
+        most_skipped,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{playlists_repo, state_repo, tracks_repo, Database};
+    use crate::domain::{ArtistRef, PlaylistSummary};
+
+    fn sample_track(uri: &str, title: &str, artist: &str) -> Track {
+        Track {
+            uri: uri.into(),
+            source: "spotify".into(),
+            source_id: uri.into(),
+            title: title.into(),
+            artists: vec![ArtistRef {
+                uri: format!("spotify:artist:{artist}"),
+                name: artist.into(),
+            }],
+            artists_display: artist.into(),
+            album_uri: None,
+            album_name: "Album".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_ms: 200_000,
+            isrc: None,
+            explicit: false,
+            artwork_url: None,
+            accent_hex: None,
+            loudness_lufs: None,
+            replaygain_db: None,
+            is_liked: false,
+            is_pinned_audio: false,
+            matched_video_id: None,
+        }
+    }
+
+    #[test]
+    fn trashbin_bans_track_and_artist_case_insensitively() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:1", "Hello", "Drake");
+        let t2 = sample_track("spotify:track:2", "World", "Kanye West");
+        db.write(|c| ban_item(c, "artist", "drake", "Drake")).unwrap();
+        assert!(db.read(|c| is_track_banned(c, &t1)).unwrap());
+        assert!(!db.read(|c| is_track_banned(c, &t2)).unwrap());
+        db.write(|c| unban_item(c, "artist", "drake")).unwrap();
+        assert!(!db.read(|c| is_track_banned(c, &t1)).unwrap());
+    }
+
+    #[test]
+    fn dedupe_removes_exact_and_normalized_duplicates() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:1", "Midnight City", "M83");
+        let t2 = sample_track("spotify:track:2", "Midnight City (Remastered)", "M83");
+        let t3 = sample_track("spotify:track:3", "Intro", "The xx");
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            tracks_repo::upsert_track(c, &t3)?;
+            playlists_repo::upsert_playlist(
+                c,
+                &PlaylistSummary {
+                    uri: "local:playlist:test".into(),
+                    source: "local".into(),
+                    name: "Test".into(),
+                    description: String::new(),
+                    owner_name: "Me".into(),
+                    artwork_url: None,
+                    accent_hex: None,
+                    track_count: 0,
+                    is_pinned: false,
+                },
+                None,
+            )?;
+            playlists_repo::replace_playlist_items(
+                c,
+                "local:playlist:test",
+                &[
+                    t1.uri.clone(),
+                    t1.uri.clone(), // exact dup
+                    t2.uri.clone(), // normalized dup
+                    t3.uri.clone(),
+                ],
+            )
+        })
+        .unwrap();
+
+        let report = db.write(|c| dedupe_playlist(c, "local:playlist:test")).unwrap();
+        assert_eq!(report.removed_count, 2);
+        assert_eq!(report.remaining_count, 2);
+    }
+
+    #[test]
+    fn bookmarks_and_wrapped_stats_work() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:1", "Song A", "Artist A");
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            state_repo::record_play(c, &t1.uri, None, 180_000, true)?;
+            state_repo::record_play(c, &t1.uri, None, 5_000, false)?;
+            add_bookmark(c, &t1.uri, 42_500, "Best drop")
+        })
+        .unwrap();
+
+        let bms = db.read(list_bookmarks).unwrap();
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0].position_ms, 42_500);
+        assert_eq!(bms[0].note, "Best drop");
+
+        let stats = db.read(|c| get_wrapped_stats(c, "7d")).unwrap();
+        assert_eq!(stats.total_plays, 2);
+        assert_eq!(stats.total_minutes, 3);
+        assert_eq!(stats.top_tracks[0].title, "Song A");
+        assert_eq!(stats.most_skipped.len(), 1);
+        assert!(stats.current_streak_days >= 1);
+    }
+}

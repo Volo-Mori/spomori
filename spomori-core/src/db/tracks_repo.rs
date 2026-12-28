@@ -284,6 +284,7 @@ pub fn query_window(conn: &Connection, q: &TrackWindowQuery) -> Result<TrackWind
                 SortField::Album => "t.album_norm",
                 SortField::Duration => "t.duration_ms",
                 SortField::AddedAt | SortField::Position => "COALESCE(t.liked_at, t.updated_at)",
+                SortField::PlayCount => "(SELECT COUNT(*) FROM play_history phc WHERE phc.track_uri = t.uri)",
             },
         ),
         TrackScope::Playlist { uri } => (
@@ -297,6 +298,7 @@ pub fn query_window(conn: &Connection, q: &TrackWindowQuery) -> Result<TrackWind
                 SortField::Album => "t.album_norm",
                 SortField::Duration => "t.duration_ms",
                 SortField::AddedAt => "pi.added_at",
+                SortField::PlayCount => "(SELECT COUNT(*) FROM play_history phc WHERE phc.track_uri = t.uri)",
             },
         ),
         TrackScope::Album { uri } => (
@@ -310,6 +312,7 @@ pub fn query_window(conn: &Connection, q: &TrackWindowQuery) -> Result<TrackWind
                 SortField::Album => "t.album_norm",
                 SortField::Duration => "t.duration_ms",
                 SortField::AddedAt => "t.updated_at",
+                SortField::PlayCount => "(SELECT COUNT(*) FROM play_history phc WHERE phc.track_uri = t.uri)",
             },
         ),
         TrackScope::History => (
@@ -322,6 +325,7 @@ pub fn query_window(conn: &Connection, q: &TrackWindowQuery) -> Result<TrackWind
                 SortField::Album => "t.album_norm",
                 SortField::Duration => "t.duration_ms",
                 SortField::Position | SortField::AddedAt => "ph.played_at",
+                SortField::PlayCount => "(SELECT COUNT(*) FROM play_history phc WHERE phc.track_uri = t.uri)",
             },
         ),
         TrackScope::Downloads => (
@@ -334,6 +338,7 @@ pub fn query_window(conn: &Connection, q: &TrackWindowQuery) -> Result<TrackWind
                 SortField::Album => "t.album_norm",
                 SortField::Duration => "t.duration_ms",
                 SortField::Position | SortField::AddedAt => "cbd.created_at",
+                SortField::PlayCount => "(SELECT COUNT(*) FROM play_history phc WHERE phc.track_uri = t.uri)",
             },
         ),
     };

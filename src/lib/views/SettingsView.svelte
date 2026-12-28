@@ -4,22 +4,85 @@
   import { library, refreshLibrary, syncSpotify } from "../stores/library.svelte";
   import { player } from "../stores/player.svelte";
   import { pushToast, ui } from "../stores/ui.svelte";
-  import { formatBytes, type AppSettings, type CacheStats, type ResolverStatus } from "../types";
+  import { formatBytes, type AppSettings, type BannedItem, type CacheStats, type ResolverStatus } from "../types";
 
   let settings = $state<AppSettings | null>(null);
   let cacheStats = $state<CacheStats | null>(null);
   let resolverStatus = $state<ResolverStatus | null>(null);
+  let bannedItems = $state<BannedItem[]>([]);
+  let localDirInput = $state("");
+  let lbTokenInput = $state("");
+  let lfmKeyInput = $state("");
+  let lfmSecretInput = $state("");
+  let lfmSkInput = $state("");
   let spDcInput = $state("");
   let authBusy = $state(false);
 
   async function load() {
     try {
-      [settings, cacheStats, resolverStatus] = await Promise.all([
+      [settings, cacheStats, resolverStatus, bannedItems] = await Promise.all([
         api.getSettings(),
         api.getCacheStats(),
         api.getResolverStatus(),
+        api.listBannedItems(),
       ]);
     } catch {}
+  }
+
+  async function addLocalFolder() {
+    if (!settings || !localDirInput.trim()) return;
+    const dir = localDirInput.trim();
+    if (!settings.localMusicDirs.includes(dir)) {
+      settings.localMusicDirs = [...settings.localMusicDirs, dir];
+      await saveSettings();
+    }
+    localDirInput = "";
+    try {
+      const rep = await api.scanLocalFolders(settings.localMusicDirs);
+      pushToast(`Scanned ${rep.filesFound} files (${rep.tracksImported} imported)`);
+    } catch {
+      pushToast("Local scan failed", "error");
+    }
+  }
+
+  async function rescanLocalFolders() {
+    if (!settings) return;
+    try {
+      const rep = await api.scanLocalFolders(settings.localMusicDirs);
+      pushToast(`Scanned ${rep.filesFound} files (${rep.tracksImported} imported)`);
+    } catch {
+      pushToast("Local scan failed", "error");
+    }
+  }
+
+  async function removeBanned(item: BannedItem) {
+    try {
+      await api.unbanItem(item.kind as "track" | "artist", item.itemKey);
+      bannedItems = bannedItems.filter((b) => !(b.kind === item.kind && b.itemKey === item.itemKey));
+      pushToast(`Unbanned ${item.label || item.itemKey}`);
+    } catch {}
+  }
+
+  async function saveScrobbleCreds(provider: "listenbrainz" | "lastfm") {
+    try {
+      if (provider === "listenbrainz") {
+        await api.setScrobbleCredentials({ provider, token: lbTokenInput });
+        lbTokenInput = "";
+      } else {
+        await api.setScrobbleCredentials({
+          provider,
+          apiKey: lfmKeyInput,
+          apiSecret: lfmSecretInput,
+          sessionKey: lfmSkInput,
+        });
+        lfmKeyInput = "";
+        lfmSecretInput = "";
+        lfmSkInput = "";
+      }
+      pushToast(`Saved ${provider} credentials securely in OS keyring`);
+    } catch {
+      pushToast("Failed to save credentials", "error");
+    }
   }
 
   async function retryRustypipe() {
@@ -307,6 +370,107 @@
           class="sp-range w-48"
         />
       </label>
+    </section>
+
+    <!-- Anti-Slop Trim & M2B Gold Controls -->
+    <section class="bg-[#181818] border border-white/[0.06] rounded-xl p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-bold text-white">Dark Magic Gold · Anti-Slop & Integrations</h2>
+        <button
+          onclick={() => api.toggleMiniPlayer()}
+          class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white cursor-pointer"
+        >
+          Mini-Player (Alt+Shift+M)
+        </button>
+      </div>
+
+      <div class="space-y-3 text-sm">
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-[#d4d4d4]">SponsorBlock auto-skip (music_offtopic intros/outros)</span>
+          <input type="checkbox" bind:checked={settings.sponsorblockEnabled} onchange={saveSettings} class="accent-[#1db954]" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-[#d4d4d4]">RMS leading silence trim (-50 dBFS)</span>
+          <input type="checkbox" bind:checked={settings.trimSilence} onchange={saveSettings} class="accent-[#1db954]" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-[#d4d4d4]">Discord Rich Presence (native IPC)</span>
+          <input type="checkbox" bind:checked={settings.discordRpcEnabled} onchange={saveSettings} class="accent-[#1db954]" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-[#d4d4d4]">ListenBrainz scrobbling</span>
+          <input type="checkbox" bind:checked={settings.listenbrainzEnabled} onchange={saveSettings} class="accent-[#1db954]" />
+        </label>
+        {#if settings.listenbrainzEnabled}
+          <div class="flex gap-2">
+            <input type="password" bind:value={lbTokenInput} placeholder="ListenBrainz User Token (saved in OS keyring)" class="flex-1 h-8 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
+            <button onclick={() => saveScrobbleCreds("listenbrainz")} class="h-8 px-3 rounded-full bg-[#1db954] text-black text-xs font-semibold cursor-pointer">Save Token</button>
+          </div>
+        {/if}
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-[#d4d4d4]">Last.fm scrobbling</span>
+          <input type="checkbox" bind:checked={settings.lastfmEnabled} onchange={saveSettings} class="accent-[#1db954]" />
+        </label>
+        {#if settings.lastfmEnabled}
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input type="password" bind:value={lfmKeyInput} placeholder="API Key" class="h-8 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
+            <input type="password" bind:value={lfmSecretInput} placeholder="API Secret" class="h-8 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
+            <input type="password" bind:value={lfmSkInput} placeholder="Session Key" class="h-8 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
+          </div>
+          <button onclick={() => saveScrobbleCreds("lastfm")} class="h-8 px-3 rounded-full bg-[#1db954] text-black text-xs font-semibold cursor-pointer">Save Last.fm Keys</button>
+        {/if}
+      </div>
+    </section>
+
+    <!-- Local Music Folders -->
+    <section class="bg-[#181818] border border-white/[0.06] rounded-xl p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-bold text-white">Local Music Folders (FLAC/MP3/Opus/Ogg/M4A/WAV)</h2>
+        <button onclick={rescanLocalFolders} class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white cursor-pointer">Rescan</button>
+      </div>
+      <div class="flex gap-2">
+        <input bind:value={localDirInput} placeholder="e.g. D:\Music" class="flex-1 h-9 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
+        <button onclick={addLocalFolder} class="h-9 px-4 rounded-full bg-[#1db954] text-black text-xs font-semibold cursor-pointer">Add & Scan</button>
+      </div>
+      {#if settings.localMusicDirs.length > 0}
+        <div class="space-y-1">
+          {#each settings.localMusicDirs as dir}
+            <div class="flex items-center justify-between rounded bg-[#222222] px-3 py-1.5 text-xs text-[#d4d4d4]">
+              <span class="truncate">{dir}</span>
+              <button
+                onclick={() => {
+                  if (!settings) return;
+                  settings.localMusicDirs = settings.localMusicDirs.filter((d) => d !== dir);
+                  saveSettings();
+                }}
+                class="text-white/40 hover:text-red-400 cursor-pointer ml-2"
+              >
+                Remove
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <!-- Universal Trashbin -->
+    <section class="bg-[#181818] border border-white/[0.06] rounded-xl p-5 space-y-3">
+      <h2 class="text-base font-bold text-white">Universal Trashbin ({bannedItems.length})</h2>
+      {#if bannedItems.length === 0}
+        <p class="text-xs text-[#8c8c8c]">No banned tracks or artists. Banned items are skipped automatically before decoding.</p>
+      {:else}
+        <div class="space-y-1.5 max-h-48 overflow-y-auto">
+          {#each bannedItems as item (`${item.kind}:${item.itemKey}`)}
+            <div class="flex items-center justify-between rounded bg-[#222222] px-3 py-2 text-xs">
+              <div class="min-w-0">
+                <span class="uppercase text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-white/70 mr-2">{item.kind}</span>
+                <span class="text-white">{item.label || item.itemKey}</span>
+              </div>
+              <button onclick={() => removeBanned(item)} class="text-[#1db954] hover:underline font-semibold cursor-pointer">Unban</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
   {/if}
 </div>

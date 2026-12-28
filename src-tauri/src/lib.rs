@@ -1,19 +1,23 @@
 mod commands;
+mod discord_rpc;
 mod media_controls;
+mod mini_player;
 mod secure_store;
 mod state;
 mod tray;
 mod webview_mem;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use spomori_core::SpomoriRuntime;
 use tauri::{Manager, WindowEvent};
 
+use discord_rpc::DiscordRpc;
 use media_controls::SystemMediaControls;
 use secure_store::KeyringSecureStore;
-use state::{spawn_event_bridge, AppState};
+use state::{spawn_event_bridge, spawn_spectrum_bridge, AppState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -39,7 +43,7 @@ pub fn run() {
 
             let runtime = SpomoriRuntime::init(
                 data_dir,
-                secure_store,
+                secure_store.clone(),
                 media_controls.clone(),
                 rt_handle,
             )
@@ -54,12 +58,24 @@ pub fn run() {
                 media_controls.attach(hwnd, runtime.engine.clone());
             }
 
+            let discord_rpc = DiscordRpc::new();
+            let spectrum_subs = Arc::new(Mutex::new(HashSet::new()));
+
             let _ = tray::setup_tray(app.handle(), runtime.clone());
-            spawn_event_bridge(app.handle().clone(), runtime.clone());
+            spawn_event_bridge(
+                app.handle().clone(),
+                runtime.clone(),
+                discord_rpc.clone(),
+                secure_store.clone(),
+            );
+            spawn_spectrum_bridge(app.handle().clone(), runtime.clone(), spectrum_subs.clone());
 
             app.manage(AppState {
                 runtime,
                 media_controls,
+                discord_rpc,
+                secure_store,
+                spectrum_subs,
             });
             Ok(())
         })
@@ -75,6 +91,9 @@ pub fn run() {
                     .unwrap_or(true);
                 if minimize {
                     api.prevent_close();
+                    if let Some(st) = window.try_state::<AppState>() {
+                        st.set_spectrum_sub("main", false);
+                    }
                     if let Some(wv) = window.app_handle().get_webview_window("main") {
                         webview_mem::set_low_memory_mode(&wv, true);
                         let _ = wv.hide();
@@ -132,6 +151,19 @@ pub fn run() {
             commands::reset_rustypipe_breaker,
             commands::set_dsp_config,
             commands::apply_dsp_preset,
+            commands::set_spectrum_subscription,
+            commands::ban_item,
+            commands::unban_item,
+            commands::list_banned_items,
+            commands::add_bookmark,
+            commands::list_bookmarks,
+            commands::delete_bookmark,
+            commands::dedupe_playlist,
+            commands::scan_local_folders,
+            commands::get_wrapped_stats,
+            commands::set_scrobble_credentials,
+            commands::toggle_mini_player,
+            commands::close_mini_player,
         ])
         .run(tauri::generate_context!())
         .expect("error running Spomori");

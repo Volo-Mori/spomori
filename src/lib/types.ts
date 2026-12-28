@@ -272,7 +272,14 @@ export type TrackScope =
   | { kind: "history" }
   | { kind: "downloads" };
 
-export type SortField = "position" | "title" | "artist" | "album" | "duration" | "addedAt";
+export type SortField =
+  | "position"
+  | "title"
+  | "artist"
+  | "album"
+  | "duration"
+  | "addedAt"
+  | "playCount";
 export type SortDir = "asc" | "desc";
 
 export interface TrackWindowQuery {
@@ -302,9 +309,15 @@ export interface MatchCandidate {
   durationDeltaMs: number;
 }
 
+export interface LyricWord {
+  timeMs: number;
+  text: string;
+}
+
 export interface LyricLine {
   timeMs: number;
   text: string;
+  words?: LyricWord[];
 }
 
 export interface LyricsDoc {
@@ -345,6 +358,68 @@ export interface AppSettings {
   preferOpus: boolean;
   autoHealPathfinder: boolean;
   pathfinderHashCount: number;
+  sponsorblockEnabled: boolean;
+  trimSilence: boolean;
+  discordRpcEnabled: boolean;
+  lastfmEnabled: boolean;
+  listenbrainzEnabled: boolean;
+  localMusicDirs: string[];
+}
+
+export interface BannedItem {
+  kind: "track" | "artist" | string;
+  itemKey: string;
+  label: string;
+  createdAt: number;
+}
+
+export interface BookmarkItem {
+  id: number;
+  trackUri: string;
+  trackTitle: string;
+  artistsDisplay: string;
+  artworkUrl: string | null;
+  positionMs: number;
+  note: string;
+  createdAt: number;
+}
+
+export interface DedupeReport {
+  removedCount: number;
+  remainingCount: number;
+}
+
+export interface LocalScanReport {
+  foldersScanned: number;
+  filesFound: number;
+  tracksImported: number;
+  errors: number;
+}
+
+export interface WrappedTopTrack {
+  uri: string;
+  title: string;
+  artistsDisplay: string;
+  artworkUrl: string | null;
+  playCount: number;
+  listenedMs: number;
+}
+
+export interface WrappedTopArtist {
+  name: string;
+  playCount: number;
+  listenedMs: number;
+}
+
+export interface WrappedStats {
+  range: string;
+  totalMinutes: number;
+  totalPlays: number;
+  currentStreakDays: number;
+  hourlyPlays: number[];
+  topTracks: WrappedTopTrack[];
+  topArtists: WrappedTopArtist[];
+  mostSkipped: WrappedTopTrack[];
 }
 
 export type Route =
@@ -355,6 +430,7 @@ export type Route =
   | { view: "history" }
   | { view: "albums" }
   | { view: "artists" }
+  | { view: "wrapped" }
   | { view: "playlist"; uri: string }
   | { view: "album"; uri: string }
   | { view: "artist"; uri: string }

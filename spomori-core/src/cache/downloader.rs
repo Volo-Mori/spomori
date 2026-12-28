@@ -11,6 +11,7 @@ use crate::cache::UnifiedCacheManager;
 use crate::db::{tracks_repo, Database};
 use crate::domain::PlayerEvent;
 use crate::error::CoreError;
+use crate::lyrics::LyricsService;
 use crate::matcher::SmartMatcher;
 use crate::ports::AudioResolver;
 use crate::ytm::YtmAudioResolver;
@@ -23,6 +24,7 @@ pub struct DownloadManager {
     cache: UnifiedCacheManager,
     matcher: Arc<SmartMatcher>,
     ytm: Arc<YtmAudioResolver>,
+    lyrics: Arc<LyricsService>,
     http: Client,
     rt: Handle,
     events: broadcast::Sender<PlayerEvent>,
@@ -36,6 +38,7 @@ impl DownloadManager {
         cache: UnifiedCacheManager,
         matcher: Arc<SmartMatcher>,
         ytm: Arc<YtmAudioResolver>,
+        lyrics: Arc<LyricsService>,
         http: Client,
         rt: Handle,
         events: broadcast::Sender<PlayerEvent>,
@@ -45,6 +48,7 @@ impl DownloadManager {
             cache,
             matcher,
             ytm,
+            lyrics,
             http,
             rt,
             events,
@@ -64,8 +68,11 @@ impl DownloadManager {
             .await
             .map_err(|e| CoreError::Cache(e.to_string()))?;
 
-        // Fast path: already cached on disk -> just pin it
+        // Fast path: already cached on disk -> just pin it and ensure lyrics are cached offline
         if self.cache.lookup_audio_file(track_uri)?.is_some() {
+            if let Ok(Some(t)) = self.db.read(|c| tracks_repo::get_track(c, track_uri)) {
+                let _ = self.lyrics.get_lyrics(&t).await;
+            }
             return self.cache.set_track_pin(track_uri, true);
         }
 
@@ -100,7 +107,7 @@ impl DownloadManager {
         let uri = track.uri.clone();
         let cancel = Arc::new(AtomicBool::new(false));
 
-        tokio::task::spawn_blocking(move || {
+        let res = tokio::task::spawn_blocking(move || {
             let (mut src, _buf) = HttpRangeMediaSource::open_remote(
                 uri.clone(),
                 stream,
@@ -128,7 +135,13 @@ impl DownloadManager {
             Ok::<_, CoreError>(true)
         })
         .await
-        .map_err(|e| CoreError::Cache(e.to_string()))?
+        .map_err(|e| CoreError::Cache(e.to_string()))?;
+
+        // Guaranteed offline lyrics: automatically fetch & pin .lrc in SQLite on download
+        if res.is_ok() {
+            let _ = self.lyrics.get_lyrics(&track).await;
+        }
+        res
     }
 
     pub fn spawn_playlist_download(

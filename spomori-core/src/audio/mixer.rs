@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use rtrb::Consumer;
+use rtrb::{Consumer, Producer};
 
 use super::dsp_studio::{StereoPitchShifter, StereoReverb};
 use super::eq::{soft_limit, BandCoeffs, StereoGraphicEq};
@@ -98,11 +98,17 @@ pub struct DualDeckMixer {
     prev_frame: StereoFrame,
     curr_frame: StereoFrame,
     have_curr: bool,
+    in_speed_phase: f32,
+    in_prev_frame: StereoFrame,
+    in_curr_frame: StereoFrame,
+    in_have_curr: bool,
     crossfade_frames: u64,
     crossfading: bool,
     xfade_pos: u64,
     xfade_in_frames: u64,
     sample_rate: u32,
+    spectrum_active: Option<Arc<AtomicBool>>,
+    spectrum_tx: Option<Producer<f32>>,
 }
 
 impl DualDeckMixer {
@@ -151,12 +157,23 @@ impl DualDeckMixer {
             prev_frame: [0.0, 0.0],
             curr_frame: [0.0, 0.0],
             have_curr: false,
+            in_speed_phase: 0.0,
+            in_prev_frame: [0.0, 0.0],
+            in_curr_frame: [0.0, 0.0],
+            in_have_curr: false,
             crossfade_frames: 0,
             crossfading: false,
             xfade_pos: 0,
             xfade_in_frames: 0,
             sample_rate,
+            spectrum_active: None,
+            spectrum_tx: None,
         }
+    }
+
+    pub fn set_spectrum_tap(&mut self, active: Arc<AtomicBool>, tx: Producer<f32>) {
+        self.spectrum_active = Some(active);
+        self.spectrum_tx = Some(tx);
     }
 
     #[inline]
@@ -188,6 +205,10 @@ impl DualDeckMixer {
                         self.crossfading = true;
                         self.xfade_pos = 0;
                         self.xfade_in_frames = 0;
+                        self.in_speed_phase = 0.0;
+                        self.in_prev_frame = [0.0, 0.0];
+                        self.in_curr_frame = [0.0, 0.0];
+                        self.in_have_curr = false;
                     }
                 }
                 RtDspCmd::SwapActiveDeck => {
@@ -197,6 +218,8 @@ impl DualDeckMixer {
                     self.xfade_in_frames = 0;
                     self.have_curr = false;
                     self.speed_phase = 0.0;
+                    self.in_have_curr = false;
+                    self.in_speed_phase = 0.0;
                     self.telemetry
                         .active_deck
                         .store(self.active as u64, Ordering::Release);
@@ -212,6 +235,8 @@ impl DualDeckMixer {
                     self.xfade_in_frames = 0;
                     self.have_curr = false;
                     self.speed_phase = 0.0;
+                    self.in_have_curr = false;
+                    self.in_speed_phase = 0.0;
                     self.pitch.clear();
                     self.reverb.clear();
                 }
@@ -224,9 +249,74 @@ impl DualDeckMixer {
                     self.crossfading = false;
                     self.xfade_pos = 0;
                     self.xfade_in_frames = 0;
+                    self.in_have_curr = false;
+                    self.in_speed_phase = 0.0;
                 }
             }
         }
+    }
+
+    /// Reads the next frame from a deck at the given variable speed (0.5x–2.0x)
+    /// without letting `phase` accumulate unboundedly on ring underrun/EOF.
+    #[inline]
+    fn pull_deck_with_speed(
+        id: DeckId,
+        a: &mut Consumer<StereoFrame>,
+        b: &mut Consumer<StereoFrame>,
+        speed: f32,
+        target_speed: f32,
+        phase: &mut f32,
+        prev_frame: &mut StereoFrame,
+        curr_frame: &mut StereoFrame,
+        have_curr: &mut bool,
+    ) -> (StereoFrame, bool, u64) {
+        // Exact 1.0x fast-path (zero interpolation overhead)
+        if (speed - 1.0).abs() < 0.001 && (target_speed - 1.0).abs() < 0.001 {
+            let (f, ok) = Self::pop_frame(id, a, b);
+            if ok {
+                *prev_frame = *curr_frame;
+                *curr_frame = f;
+                *have_curr = true;
+                *phase = 0.0;
+                return (f, true, 1);
+            }
+            *phase = 0.0;
+            return ([0.0, 0.0], false, 0);
+        }
+
+        let mut consumed = 0u64;
+        if !*have_curr {
+            let (f, ok) = Self::pop_frame(id, a, b);
+            if !ok {
+                *phase = 0.0;
+                return ([0.0, 0.0], false, 0);
+            }
+            *prev_frame = f;
+            *curr_frame = f;
+            *have_curr = true;
+            consumed += 1;
+        }
+
+        *phase += speed;
+        while *phase >= 1.0 {
+            let (next_f, ok) = Self::pop_frame(id, a, b);
+            if !ok {
+                // Prevent unbounded speed_phase accumulation during underrun/EOF
+                *phase = 0.0;
+                return ([0.0, 0.0], consumed > 0, consumed);
+            }
+            *prev_frame = *curr_frame;
+            *curr_frame = next_f;
+            consumed += 1;
+            *phase -= 1.0;
+        }
+
+        let t = phase.clamp(0.0, 1.0);
+        let interp = [
+            prev_frame[0] + (curr_frame[0] - prev_frame[0]) * t,
+            prev_frame[1] + (curr_frame[1] - prev_frame[1]) * t,
+        ];
+        (interp, true, consumed)
     }
 
     /// Reads the next active stereo frame with click-free variable speed (0.5x–2.0x)
@@ -234,49 +324,17 @@ impl DualDeckMixer {
     #[inline]
     fn pull_active_with_speed(&mut self) -> (StereoFrame, bool, u64) {
         self.speed += (self.target_speed - self.speed) * 0.004;
-
-        // Exact 1.0x fast-path (zero interpolation overhead)
-        if (self.speed - 1.0).abs() < 0.001 && (self.target_speed - 1.0).abs() < 0.001 {
-            let (f, ok) = Self::pop_frame(self.active, &mut self.deck_a, &mut self.deck_b);
-            if ok {
-                self.prev_frame = self.curr_frame;
-                self.curr_frame = f;
-                self.have_curr = true;
-                return (f, true, 1);
-            }
-            return ([0.0, 0.0], false, 0);
-        }
-
-        let mut consumed = 0u64;
-        if !self.have_curr {
-            let (f, ok) = Self::pop_frame(self.active, &mut self.deck_a, &mut self.deck_b);
-            if !ok {
-                return ([0.0, 0.0], false, 0);
-            }
-            self.prev_frame = f;
-            self.curr_frame = f;
-            self.have_curr = true;
-            consumed += 1;
-        }
-
-        self.speed_phase += self.speed;
-        while self.speed_phase >= 1.0 {
-            let (next_f, ok) = Self::pop_frame(self.active, &mut self.deck_a, &mut self.deck_b);
-            if !ok {
-                return ([0.0, 0.0], consumed > 0, consumed);
-            }
-            self.prev_frame = self.curr_frame;
-            self.curr_frame = next_f;
-            consumed += 1;
-            self.speed_phase -= 1.0;
-        }
-
-        let t = self.speed_phase.clamp(0.0, 1.0);
-        let interp = [
-            self.prev_frame[0] + (self.curr_frame[0] - self.prev_frame[0]) * t,
-            self.prev_frame[1] + (self.curr_frame[1] - self.prev_frame[1]) * t,
-        ];
-        (interp, true, consumed)
+        Self::pull_deck_with_speed(
+            self.active,
+            &mut self.deck_a,
+            &mut self.deck_b,
+            self.speed,
+            self.target_speed,
+            &mut self.speed_phase,
+            &mut self.prev_frame,
+            &mut self.curr_frame,
+            &mut self.have_curr,
+        )
     }
 
     #[inline]
@@ -293,6 +351,10 @@ impl DualDeckMixer {
         let frames = data.len() / channels.max(1);
         let mut played_delta: u64 = 0;
         let mut reset_played_to: Option<u64> = None;
+        let push_spectrum = self
+            .spectrum_active
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed));
 
         for f in 0..frames {
             if (target_gain - self.ramp_gain).abs() <= ramp_step {
@@ -310,11 +372,18 @@ impl DualDeckMixer {
                 played_delta += consumed;
 
                 if self.crossfading && self.crossfade_frames > 0 {
-                    let (in_frame, in_ok) =
-                        Self::pop_frame(self.active.other(), &mut self.deck_a, &mut self.deck_b);
-                    if in_ok {
-                        self.xfade_in_frames += 1;
-                    }
+                    let (in_frame, _in_ok, in_consumed) = Self::pull_deck_with_speed(
+                        self.active.other(),
+                        &mut self.deck_a,
+                        &mut self.deck_b,
+                        self.speed,
+                        self.target_speed,
+                        &mut self.in_speed_phase,
+                        &mut self.in_prev_frame,
+                        &mut self.in_curr_frame,
+                        &mut self.in_have_curr,
+                    );
+                    self.xfade_in_frames += in_consumed;
                     let t = (self.xfade_pos as f32 / self.crossfade_frames as f32).clamp(0.0, 1.0);
                     let g_out = (t * std::f32::consts::FRAC_PI_2).cos();
                     let g_in = (t * std::f32::consts::FRAC_PI_2).sin();
@@ -326,8 +395,13 @@ impl DualDeckMixer {
                         self.active = self.active.other();
                         self.crossfading = false;
                         self.xfade_pos = 0;
-                        self.have_curr = false;
-                        self.speed_phase = 0.0;
+                        // Transfer incoming deck resampler state seamlessly to avoid pitch/phase pop
+                        self.prev_frame = self.in_prev_frame;
+                        self.curr_frame = self.in_curr_frame;
+                        self.have_curr = self.in_have_curr;
+                        self.speed_phase = self.in_speed_phase;
+                        self.in_have_curr = false;
+                        self.in_speed_phase = 0.0;
                         played_delta = 0;
                         reset_played_to = Some(self.xfade_in_frames);
                         self.xfade_in_frames = 0;
@@ -345,7 +419,9 @@ impl DualDeckMixer {
                     let (in_frame, in_ok) = Self::pop_frame(other, &mut self.deck_a, &mut self.deck_b);
                     if in_ok {
                         self.active = other;
-                        self.have_curr = false;
+                        self.prev_frame = in_frame;
+                        self.curr_frame = in_frame;
+                        self.have_curr = true;
                         self.speed_phase = 0.0;
                         self.telemetry
                             .active_deck
@@ -366,6 +442,12 @@ impl DualDeckMixer {
             let total_gain = self.ramp_gain * self.fade_mult;
             let out_l = soft_limit(eq_l * total_gain);
             let out_r = soft_limit(eq_r * total_gain);
+
+            if push_spectrum {
+                if let Some(ref mut tx) = self.spectrum_tx {
+                    let _ = tx.push((out_l + out_r) * 0.5);
+                }
+            }
 
             let base = f * channels;
             if channels >= 2 {
@@ -522,5 +604,68 @@ mod tests {
         let mut buf = [0.0_f32; 256];
         mixer.fill_output(&mut buf, 2);
         assert!(buf.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn speed_phase_does_not_accumulate_on_underrun_or_eof() {
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (_b_tx, b_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let dsp = DspStudioConfig {
+            speed: 1.5,
+            ..Default::default()
+        };
+        let mut mixer = DualDeckMixer::with_dsp(a_rx, b_rx, cmd_rx, tel, 48_000, &EqConfig::default(), &dsp);
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+
+        // Simulate 200 output frames of ring underrun at 1.5x speed
+        let mut buf = [0.0_f32; 400];
+        mixer.fill_output(&mut buf, 2);
+        assert!(
+            mixer.speed_phase < 1.0 && mixer.speed_phase >= 0.0,
+            "speed_phase leaked to {}",
+            mixer.speed_phase
+        );
+
+        // Push 10 fresh frames and ensure we do NOT drain them all instantly
+        for i in 0..10 {
+            a_tx.push([0.1 * (i as f32 + 1.0), 0.1 * (i as f32 + 1.0)]).unwrap();
+        }
+        let mut small = [0.0_f32; 4]; // 2 output frames at 1.5x should consume ~3-4 source frames, not 10
+        mixer.fill_output(&mut small, 2);
+        assert!(a_tx.slots() < 64 && mixer.speed_phase < 1.0);
+        assert!(a_tx.slots() > 54 - 6, "remaining frames unexpectedly drained");
+    }
+
+    #[test]
+    fn crossfade_pulls_incoming_deck_at_active_variable_speed() {
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(512);
+        let (mut b_tx, b_rx) = RingBuffer::<StereoFrame>::new(512);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let dsp = DspStudioConfig {
+            speed: 0.5,
+            ..Default::default()
+        };
+        let mut mixer = DualDeckMixer::with_dsp(a_rx, b_rx, cmd_rx, tel.clone(), 48_000, &EqConfig::default(), &dsp);
+
+        for _ in 0..200 {
+            a_tx.push([0.4, 0.4]).unwrap();
+            b_tx.push([0.4, 0.4]).unwrap();
+        }
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+        cmd_tx.push(RtDspCmd::SetCrossfadeFrames(40)).unwrap();
+        cmd_tx.push(RtDspCmd::StartCrossfadeToOther).unwrap();
+
+        let mut buf = [0.0_f32; 80]; // 40 output frames
+        mixer.fill_output(&mut buf, 2);
+        assert_eq!(tel.active_deck.load(Ordering::Acquire), DeckId::B as u64);
+        let played_b = tel.active_played_frames.load(Ordering::Acquire);
+        // At 0.5x speed over 40 output frames, incoming deck should consume ~21 source frames, NOT 40!
+        assert!(
+            (18..=24).contains(&played_b),
+            "expected ~20 source frames consumed on incoming deck at 0.5x, got {played_b}"
+        );
     }
 }

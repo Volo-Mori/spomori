@@ -1,14 +1,39 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
+use spomori_core::audio::spectrum::SpectrumAnalyzer;
+use spomori_core::integrations::scrobble;
+use spomori_core::ports::SecureStore;
 use spomori_core::SpomoriRuntime;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
+use crate::discord_rpc::{DiscordRpc, DiscordRpcState};
 use crate::media_controls::SystemMediaControls;
 
 pub struct AppState {
     pub runtime: Arc<SpomoriRuntime>,
     #[allow(dead_code)]
     pub media_controls: Arc<SystemMediaControls>,
+    #[allow(dead_code)]
+    pub discord_rpc: DiscordRpc,
+    pub secure_store: Arc<dyn SecureStore>,
+    pub spectrum_subs: Arc<Mutex<HashSet<String>>>,
+}
+
+impl AppState {
+    pub fn set_spectrum_sub(&self, window_label: &str, active: bool) {
+        let now_active = if let Ok(mut set) = self.spectrum_subs.lock() {
+            if active {
+                set.insert(window_label.to_string());
+            } else {
+                set.remove(window_label);
+            }
+            !set.is_empty()
+        } else {
+            false
+        };
+        self.runtime.engine.set_spectrum_active(now_active);
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -27,9 +52,52 @@ impl From<spomori_core::error::CoreError> for IpcError {
     }
 }
 
-pub fn spawn_event_bridge(app: AppHandle, runtime: Arc<SpomoriRuntime>) {
+pub fn spawn_spectrum_bridge(
+    app: AppHandle,
+    runtime: Arc<SpomoriRuntime>,
+    subs: Arc<Mutex<HashSet<String>>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut analyzer: Option<SpectrumAnalyzer> = None;
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(33)); // ~30 fps
+        loop {
+            interval.tick().await;
+            let active = subs.lock().map(|s| !s.is_empty()).unwrap_or(false);
+            if !active {
+                runtime.engine.set_spectrum_active(false);
+                // Zero-CPU idle sleep when no visible subscriber is attached
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                continue;
+            }
+            let Some(tap) = runtime.engine.spectrum_tap() else {
+                continue;
+            };
+            tap.set_active(true);
+            let az = analyzer.get_or_insert_with(|| SpectrumAnalyzer::new(tap.sample_rate));
+            if let Some(bands) = az.analyze_tap(&tap) {
+                let _ = app.emit("spomori://spectrum", bands.to_vec());
+            }
+        }
+    });
+}
+
+pub fn spawn_event_bridge(
+    app: AppHandle,
+    runtime: Arc<SpomoriRuntime>,
+    discord_rpc: DiscordRpc,
+    secure_store: Arc<dyn SecureStore>,
+) {
     let mut rx = runtime.events.subscribe();
     tauri::async_runtime::spawn(async move {
+        let mut scrobbled_uri: Option<String> = None;
+        let mut last_track_uri: Option<String> = None;
+        let mut last_duration_ms: u64 = 0;
+        let mut last_artist = String::new();
+        let mut last_title = String::new();
+        let mut last_album = String::new();
+        let mut last_art: Option<String> = None;
+        let mut last_playing = false;
+
         loop {
             match rx.recv().await {
                 Ok(ev) => match ev {
@@ -48,8 +116,79 @@ pub fn spawn_event_bridge(app: AppHandle, runtime: Arc<SpomoriRuntime>) {
                                 "isPlaying": is_playing
                             }),
                         );
+                        // Scrobble once per track when >= min(duration/2, 4 min) and duration >= 30s
+                        let dur = if duration_ms > 0 { duration_ms } else { last_duration_ms };
+                        let threshold = (dur / 2).min(240_000);
+                        if is_playing
+                            && dur >= 30_000
+                            && position_ms >= threshold
+                            && last_track_uri.is_some()
+                            && scrobbled_uri != last_track_uri
+                        {
+                            scrobbled_uri = last_track_uri.clone();
+                            if let Ok(settings) = runtime.get_settings() {
+                                let http = runtime.http.clone();
+                                let store = secure_store.clone();
+                                let artist = last_artist.clone();
+                                let title = last_title.clone();
+                                let album = last_album.clone();
+                                if settings.listenbrainz_enabled || settings.lastfm_enabled {
+                                    tauri::async_runtime::spawn(async move {
+                                        let now_unix = spomori_core::db::now_sec();
+                                        if settings.listenbrainz_enabled {
+                                            if let Ok(Some(tok)) = store.get_secret("listenbrainz_token") {
+                                                let _ = scrobble::scrobble_listenbrainz(
+                                                    &http, &tok, &artist, &title, &album, now_unix,
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                        if settings.lastfm_enabled {
+                                            if let (Ok(Some(k)), Ok(Some(s)), Ok(Some(sk))) = (
+                                                store.get_secret("lastfm_api_key"),
+                                                store.get_secret("lastfm_api_secret"),
+                                                store.get_secret("lastfm_session_key"),
+                                            ) {
+                                                let _ = scrobble::scrobble_lastfm(
+                                                    &http, &k, &s, &sk, &artist, &title, now_unix,
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
                     }
                     spomori_core::domain::PlayerEvent::StateChanged { snapshot } => {
+                        let is_playing = snapshot.status == spomori_core::domain::PlaybackStatus::Playing;
+                        if let Some(t) = &snapshot.current_track {
+                            if last_track_uri.as_deref() != Some(t.uri.as_str()) {
+                                last_track_uri = Some(t.uri.clone());
+                                scrobbled_uri = None;
+                            }
+                            last_title = t.title.clone();
+                            last_artist = t.artists_display.clone();
+                            last_album = t.album_name.clone();
+                            last_art = t.artwork_url.clone();
+                            last_duration_ms = snapshot.duration_ms.max(t.duration_ms);
+                        }
+                        if is_playing != last_playing || snapshot.current_track.is_some() {
+                            last_playing = is_playing;
+                            let rpc_enabled = runtime
+                                .get_settings()
+                                .map(|s| s.discord_rpc_enabled)
+                                .unwrap_or(false);
+                            discord_rpc.update(DiscordRpcState {
+                                enabled: rpc_enabled,
+                                playing: is_playing,
+                                title: last_title.clone(),
+                                artist: last_artist.clone(),
+                                artwork_url: last_art.clone(),
+                                position_ms: snapshot.position_ms,
+                                duration_ms: last_duration_ms,
+                            });
+                        }
                         let _ = app.emit("spomori://player-state", &*snapshot);
                     }
                     spomori_core::domain::PlayerEvent::QueueChanged {

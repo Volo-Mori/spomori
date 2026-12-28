@@ -17,6 +17,7 @@ use crate::domain::ResolvedStream;
 use crate::ytm::YtmAudioResolver;
 
 const CHUNK_SIZE: u64 = 256 * 1024; // 256 KiB chunks
+pub const PREWARM_BYTES: u64 = 512 * 1024; // First 512 KiB pre-fetched for 0 ms next-track start
 
 struct SharedRangeState {
     file: Option<File>,
@@ -65,6 +66,58 @@ impl Drop for HttpRangeMediaSource {
     }
 }
 
+/// Pre-fetches the first 512 KiB of `initial.url` into a deterministic sidecar `.prewarm` file
+/// next to the final cache blob so `HttpRangeMediaSource::open_remote` starts with 0 ms HTTP stall.
+pub async fn prewarm_first_bytes(
+    track_uri: &str,
+    initial: &ResolvedStream,
+    cache: &UnifiedCacheManager,
+    http: &Client,
+) -> bool {
+    if cache.lookup_audio_file(track_uri).ok().flatten().is_some() {
+        return true;
+    }
+    let ext = if initial.mime_type.contains("webm") || initial.mime_type.contains("opus") {
+        "webm"
+    } else {
+        "m4a"
+    };
+    let (_rel, final_path) = cache.audio_blob_path(track_uri, ext);
+    let prewarm_path = final_path.with_extension(format!("{ext}.prewarm"));
+    if prewarm_path.exists() {
+        return true;
+    }
+    if let Some(parent) = prewarm_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let end = initial
+        .content_length
+        .map(|l| (PREWARM_BYTES - 1).min(l.saturating_sub(1)))
+        .unwrap_or(PREWARM_BYTES - 1);
+    let resp = match http
+        .get(&initial.url)
+        .timeout(Duration::from_secs(8))
+        .header(RANGE, format!("bytes=0-{end}"))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() || r.status().as_u16() == 206 => r,
+        _ => return false,
+    };
+    let Ok(bytes) = resp.bytes().await else {
+        return false;
+    };
+    if bytes.is_empty() {
+        return false;
+    }
+    let tmp = final_path.with_extension(format!("{ext}.{}.pwtmp", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &prewarm_path);
+        return true;
+    }
+    false
+}
+
 impl HttpRangeMediaSource {
     #[allow(clippy::too_many_arguments)]
     pub fn open_remote(
@@ -105,10 +158,32 @@ impl HttpRangeMediaSource {
             0
         };
 
-        let buffered_bytes = Arc::new(AtomicU64::new(0));
+        let mut chunks_done = vec![false; num_chunks];
+        let mut initial_buffered = 0u64;
+        let prewarm_path = final_path.with_extension(format!("{ext}.prewarm"));
+        if prewarm_path.exists() {
+            if let Ok(pw_bytes) = std::fs::read(&prewarm_path) {
+                let _ = std::fs::remove_file(&prewarm_path);
+                if !pw_bytes.is_empty() && pw_bytes.len() as u64 <= PREWARM_BYTES {
+                    let mut f_ref = &file;
+                    if f_ref.seek(SeekFrom::Start(0)).is_ok() && f_ref.write_all(&pw_bytes).is_ok() {
+                        let _ = f_ref.flush();
+                        initial_buffered = pw_bytes.len() as u64;
+                        let full_chunks = (pw_bytes.len() as u64 / CHUNK_SIZE) as usize;
+                        for ci in 0..full_chunks {
+                            if ci < chunks_done.len() {
+                                chunks_done[ci] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let buffered_bytes = Arc::new(AtomicU64::new(initial_buffered));
         let state = Arc::new(Mutex::new(SharedRangeState {
             file: Some(file),
-            chunks_done: vec![false; num_chunks],
+            chunks_done,
             stream_url: initial.url,
             content_length,
             mime_type: initial.mime_type,

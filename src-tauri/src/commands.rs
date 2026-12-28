@@ -513,3 +513,132 @@ pub async fn start_radio(
         .start_radio(&track_uri, play_immediately)
         .await?)
 }
+
+// --- M2B Dark Magic Gold Edition IPC ---
+
+#[tauri::command]
+pub fn set_spectrum_subscription(
+    state: State<'_, AppState>,
+    window_label: String,
+    active: bool,
+) -> Result<(), IpcError> {
+    state.set_spectrum_sub(&window_label, active);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ban_item(
+    state: State<'_, AppState>,
+    kind: String,
+    item_key: String,
+    label: String,
+) -> Result<(), IpcError> {
+    Ok(state.runtime.ban_item(&kind, &item_key, &label)?)
+}
+
+#[tauri::command]
+pub fn unban_item(
+    state: State<'_, AppState>,
+    kind: String,
+    item_key: String,
+) -> Result<(), IpcError> {
+    Ok(state.runtime.unban_item(&kind, &item_key)?)
+}
+
+#[tauri::command]
+pub fn list_banned_items(
+    state: State<'_, AppState>,
+) -> Result<Vec<spomori_core::domain::BannedItem>, IpcError> {
+    Ok(state.runtime.list_banned_items()?)
+}
+
+#[tauri::command]
+pub fn add_bookmark(
+    state: State<'_, AppState>,
+    track_uri: String,
+    position_ms: u64,
+    note: String,
+) -> Result<spomori_core::domain::BookmarkItem, IpcError> {
+    Ok(state.runtime.add_bookmark(&track_uri, position_ms, &note)?)
+}
+
+#[tauri::command]
+pub fn list_bookmarks(
+    state: State<'_, AppState>,
+) -> Result<Vec<spomori_core::domain::BookmarkItem>, IpcError> {
+    Ok(state.runtime.list_bookmarks()?)
+}
+
+#[tauri::command]
+pub fn delete_bookmark(state: State<'_, AppState>, id: i64) -> Result<(), IpcError> {
+    Ok(state.runtime.delete_bookmark(id)?)
+}
+
+#[tauri::command]
+pub fn dedupe_playlist(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+) -> Result<spomori_core::domain::DedupeReport, IpcError> {
+    Ok(state.runtime.dedupe_playlist(&playlist_uri)?)
+}
+
+#[tauri::command]
+pub fn scan_local_folders(
+    state: State<'_, AppState>,
+    dirs: Option<Vec<String>>,
+) -> Result<spomori_core::domain::LocalScanReport, IpcError> {
+    Ok(state.runtime.scan_local_folders(dirs)?)
+}
+
+#[tauri::command]
+pub fn get_wrapped_stats(
+    state: State<'_, AppState>,
+    range: String,
+) -> Result<spomori_core::domain::WrappedStats, IpcError> {
+    Ok(state.runtime.get_wrapped_stats(&range)?)
+}
+
+#[tauri::command]
+pub fn set_scrobble_credentials(
+    state: State<'_, AppState>,
+    provider: String,
+    token: Option<String>,
+    api_key: Option<String>,
+    api_secret: Option<String>,
+    session_key: Option<String>,
+) -> Result<(), IpcError> {
+    match provider.as_str() {
+        "listenbrainz" => {
+            if let Some(t) = token {
+                let _ = state.secure_store.set_secret("listenbrainz_token", t.trim());
+            }
+        }
+        "lastfm" => {
+            if let Some(k) = api_key {
+                let _ = state.secure_store.set_secret("lastfm_api_key", k.trim());
+            }
+            if let Some(s) = api_secret {
+                let _ = state.secure_store.set_secret("lastfm_api_secret", s.trim());
+            }
+            if let Some(sk) = session_key {
+                let _ = state.secure_store.set_secret("lastfm_session_key", sk.trim());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_mini_player(app: tauri::AppHandle) -> Result<bool, IpcError> {
+    crate::mini_player::toggle_mini_player(&app).map_err(|e| IpcError {
+        code: "mini_player".into(),
+        message: e,
+    })
+}
+
+#[tauri::command]
+pub fn close_mini_player(app: tauri::AppHandle) -> Result<(), IpcError> {
+    crate::mini_player::close_mini_player(&app);
+    Ok(())
+}

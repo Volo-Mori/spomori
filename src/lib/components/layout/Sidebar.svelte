@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    BarChart3,
     Clock,
     Disc3,
     Download,
@@ -59,6 +60,15 @@
     >
       <Search class="w-5 h-5 shrink-0" />
       {#if !collapsed}<span>Search</span>{/if}
+    </button>
+    <button
+      onclick={() => navigate({ view: "wrapped" })}
+      class="flex items-center gap-3.5 px-3 py-2.5 rounded-md text-sm font-semibold transition-colors cursor-pointer
+        {route.view === 'wrapped' ? 'text-white bg-[#242424]' : 'text-[#b3b3b3] hover:text-white'}"
+      title="Wrapped Anytime"
+    >
+      <BarChart3 class="w-5 h-5 shrink-0" />
+      {#if !collapsed}<span>Wrapped</span>{/if}
     </button>
   </nav>
 

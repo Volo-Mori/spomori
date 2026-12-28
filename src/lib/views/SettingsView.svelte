@@ -4,17 +4,27 @@
   import { library, refreshLibrary, syncSpotify } from "../stores/library.svelte";
   import { player } from "../stores/player.svelte";
   import { pushToast, ui } from "../stores/ui.svelte";
-  import { formatBytes, type AppSettings, type CacheStats } from "../types";
+  import { formatBytes, type AppSettings, type CacheStats, type ResolverStatus } from "../types";
 
   let settings = $state<AppSettings | null>(null);
   let cacheStats = $state<CacheStats | null>(null);
+  let resolverStatus = $state<ResolverStatus | null>(null);
   let spDcInput = $state("");
   let authBusy = $state(false);
 
   async function load() {
     try {
-      [settings, cacheStats] = await Promise.all([api.getSettings(), api.getCacheStats()]);
+      [settings, cacheStats, resolverStatus] = await Promise.all([
+        api.getSettings(),
+        api.getCacheStats(),
+        api.getResolverStatus(),
+      ]);
     } catch {}
+  }
+
+  async function retryRustypipe() {
+    resolverStatus = await api.resetRustypipeBreaker();
+    pushToast("Reset rustypipe circuit breaker — will retry on next track");
   }
 
   $effect(() => {
@@ -228,6 +238,28 @@
             </button>
           </div>
         </label>
+
+        {#if resolverStatus}
+          <div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#222222] text-xs">
+            <div class="min-w-0">
+              <div class="font-semibold text-white">
+                rustypipe Extractor:
+                <span class="{resolverStatus.rustypipeBypassed ? 'text-amber-400' : 'text-[#1db954]'} ml-1">
+                  {resolverStatus.rustypipeBypassed ? "Bypassed (using yt-dlp fast-path)" : "Active"}
+                </span>
+              </div>
+              {#if resolverStatus.lastFailure}
+                <div class="text-[#8c8c8c] truncate mt-0.5">{resolverStatus.lastFailure}</div>
+              {/if}
+            </div>
+            <button
+              onclick={retryRustypipe}
+              class="h-8 px-3 rounded-full bg-[#2a2a2a] hover:bg-[#383838] text-xs font-semibold text-white shrink-0 cursor-pointer"
+            >
+              Retry rustypipe
+            </button>
+          </div>
+        {/if}
       </div>
     </section>
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { GripVertical, ListMusic, MicVocal, Trash2, X } from "lucide-svelte";
+  import { GripVertical, ListMusic, MicVocal, Plus, Trash2, X } from "lucide-svelte";
   import { api } from "../../ipc";
   import { player, sendCmd } from "../../stores/player.svelte";
   import { ui } from "../../stores/ui.svelte";
@@ -11,6 +11,8 @@
   let lastTrackUri = "";
   let dragFrom = $state<number | null>(null);
   let dragOver = $state<number | null>(null);
+  let newQueueName = $state("");
+  let addingQueue = $state(false);
 
   let activeTrack = $derived(player.snapshot.currentTrack);
   let posMs = $derived(player.snapshot.positionMs);
@@ -114,6 +116,60 @@
         {/if}
       </div>
     {:else}
+      <!-- Multi-Queue Workspaces Bar -->
+      <div class="px-2 pt-2 pb-1 flex items-center gap-1 overflow-x-auto border-b border-white/[0.05] shrink-0">
+        {#each player.queue.workspaces as ws (ws.id)}
+          <div class="flex items-center gap-1 shrink-0 rounded-full px-2 py-0.5 text-[11px] {ws.isActive ? 'bg-[#1db954] text-black font-bold' : 'bg-[#232323] text-[#c4c4c4] hover:bg-[#2f2f2f]'}">
+            <button
+              onclick={() => sendCmd({ type: "switchQueue", id: ws.id })}
+              class="cursor-pointer truncate max-w-24"
+            >
+              {ws.name} ({ws.trackCount})
+            </button>
+            {#if ws.id !== "default"}
+              <button
+                onclick={() => sendCmd({ type: "deleteQueue", id: ws.id })}
+                class="opacity-70 hover:opacity-100 cursor-pointer"
+                title="Delete queue"
+              >
+                ×
+              </button>
+            {/if}
+          </div>
+        {/each}
+        {#if addingQueue}
+          <input
+            bind:value={newQueueName}
+            placeholder="Name…"
+            onblur={() => {
+              if (newQueueName.trim()) sendCmd({ type: "createQueue", name: newQueueName.trim() });
+              newQueueName = "";
+              addingQueue = false;
+            }}
+            onkeydown={(e) => {
+              if (e.key === "Enter" && newQueueName.trim()) {
+                sendCmd({ type: "createQueue", name: newQueueName.trim() });
+                newQueueName = "";
+                addingQueue = false;
+              }
+              if (e.key === "Escape") {
+                newQueueName = "";
+                addingQueue = false;
+              }
+            }}
+            class="w-20 h-5 px-1.5 rounded bg-[#2a2a2a] text-[10px] text-white outline-none"
+          />
+        {:else}
+          <button
+            onclick={() => (addingQueue = true)}
+            class="p-0.5 rounded-full bg-[#232323] hover:bg-[#323232] text-[#b3b3b3] hover:text-white cursor-pointer shrink-0"
+            title="New Queue Workspace"
+          >
+            <Plus class="w-3.5 h-3.5" />
+          </button>
+        {/if}
+      </div>
+
       <div class="flex items-center justify-between px-3 py-2 text-xs text-[#a7a7a7]">
         <span>{player.queue.entries.length} tracks in queue</span>
         {#if player.queue.entries.length > player.queue.currentIndex + 1}

@@ -157,6 +157,41 @@ export interface EqConfig {
   manualPreampDb: number;
 }
 
+export type DspPreset =
+  | "normal"
+  | "slowedReverb"
+  | "nightcore"
+  | "deepBass"
+  | "studioClean"
+  | "custom";
+
+export interface DspStudioConfig {
+  preset: DspPreset;
+  speed: number;
+  pitchSemitones: number;
+  tapeLinked: boolean;
+  reverbWet: number;
+  reverbRoomSize: number;
+}
+
+export type SleepTimerMode =
+  | { kind: "off" }
+  | { kind: "minutes"; minutes: number }
+  | { kind: "endOfTrack" };
+
+export interface QueueSummary {
+  id: string;
+  name: string;
+  trackCount: number;
+  isActive: boolean;
+}
+
+export interface ResolverStatus {
+  rustypipeBypassed: boolean;
+  consecutiveFailures: number;
+  lastFailure: string | null;
+}
+
 export interface QueueEntry {
   uid: string;
   trackUri: string;
@@ -177,6 +212,13 @@ export interface PlaybackSnapshot {
   crossfadeSecs: number;
   replaygainEnabled: boolean;
   eq: EqConfig;
+  dsp: DspStudioConfig;
+  loopAMs: number | null;
+  loopBMs: number | null;
+  sleepTimerActive: boolean;
+  sleepTimerEndOfTrack: boolean;
+  sleepTimerRemainingMs: number | null;
+  activeQueueId: string;
   queueIndex: number;
   queueLen: number;
   audioCodec: string | null;
@@ -186,6 +228,8 @@ export interface QueueView {
   entries: QueueEntry[];
   tracks: Record<string, Track>;
   currentIndex: number;
+  workspaces: QueueSummary[];
+  activeQueueId: string;
 }
 
 export type PlayerCommand =
@@ -204,11 +248,20 @@ export type PlayerCommand =
   | { type: "setCrossfade"; seconds: number }
   | { type: "setReplayGain"; enabled: boolean }
   | { type: "setEq"; config: EqConfig }
+  | { type: "setDsp"; config: DspStudioConfig }
+  | { type: "applyDspPreset"; preset: DspPreset }
+  | { type: "setLoopA"; ms: number | null }
+  | { type: "setLoopB"; ms: number | null }
+  | { type: "clearLoop" }
+  | { type: "setSleepTimer"; mode: SleepTimerMode }
   | { type: "enqueueNext"; trackUri: string }
   | { type: "enqueueEnd"; trackUri: string }
   | { type: "removeQueueItem"; uid: string }
   | { type: "reorderQueue"; fromIndex: number; toIndex: number }
   | { type: "jumpToQueueIndex"; index: number }
+  | { type: "switchQueue"; id: string }
+  | { type: "createQueue"; name: string }
+  | { type: "deleteQueue"; id: string }
   | { type: "clearUpNext" }
   | { type: "reloadCurrentTrackStream" };
 

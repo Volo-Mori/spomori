@@ -8,7 +8,7 @@ use cpal::{SampleFormat, Stream, StreamConfig};
 use rtrb::{Producer, RingBuffer};
 
 use super::mixer::{DualDeckMixer, RtDspCmd, RtTelemetry, StereoFrame};
-use crate::domain::EqConfig;
+use crate::domain::{DspStudioConfig, EqConfig};
 use crate::error::CoreError;
 
 /// Persistent `cpal 0.18.2` audio sink keeping the OS output device open continuously.
@@ -29,7 +29,7 @@ unsafe impl Send for AudioSink {}
 unsafe impl Sync for AudioSink {}
 
 impl AudioSink {
-    pub fn open_default(initial_eq: &EqConfig) -> Result<Self, CoreError> {
+    pub fn open_default(initial_eq: &EqConfig, initial_dsp: &DspStudioConfig) -> Result<Self, CoreError> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -53,7 +53,8 @@ impl AudioSink {
         let device_failed = Arc::new(AtomicBool::new(false));
         let failed_flag = device_failed.clone();
 
-        let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, telemetry.clone(), sample_rate, initial_eq);
+        let mut mixer =
+            DualDeckMixer::with_dsp(a_rx, b_rx, cmd_rx, telemetry.clone(), sample_rate, initial_eq, initial_dsp);
         let ch_count = channels as usize;
 
         let err_fn = move |err| {

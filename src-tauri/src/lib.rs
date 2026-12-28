@@ -128,6 +128,10 @@ pub fn run() {
             commands::download_track,
             commands::download_playlist,
             commands::start_radio,
+            commands::get_resolver_status,
+            commands::reset_rustypipe_breaker,
+            commands::set_dsp_config,
+            commands::apply_dsp_preset,
         ])
         .run(tauri::generate_context!())
         .expect("error running Spomori");

@@ -4,10 +4,10 @@ pub mod ytdlp_fallback;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use lru::LruCache;
+use serde::{Deserialize, Serialize};
 
 use crate::domain::{MatchCandidate, ResolvedStream, SearchResults};
 use crate::error::CoreError;
@@ -15,35 +15,66 @@ use crate::ports::AudioResolver;
 
 use rustypipe_client::RustyPipeClient;
 
-struct CircuitBreaker {
-    consecutive_failures: u32,
-    opened_until: Option<Instant>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolverStatus {
+    pub rustypipe_bypassed: bool,
+    pub consecutive_failures: u32,
+    pub last_failure: Option<String>,
 }
 
-impl CircuitBreaker {
+/// Session-scoped circuit breaker for `rustypipe` player extraction.
+/// After 2 consecutive failures (cipher / deobfuscation / extraction errors),
+/// stays bypassed for the rest of the session and routes straight to `yt-dlp`
+/// until the user manually clicks "Retry rustypipe" in Settings.
+struct SessionCircuitBreaker {
+    consecutive_failures: u32,
+    bypassed_for_session: bool,
+    last_failure: Option<String>,
+}
+
+impl SessionCircuitBreaker {
     fn new() -> Self {
         Self {
             consecutive_failures: 0,
-            opened_until: None,
+            bypassed_for_session: false,
+            last_failure: None,
         }
     }
 
-    fn is_open(&self) -> bool {
-        self.opened_until
-            .map(|until| Instant::now() < until)
-            .unwrap_or(false)
+    fn is_bypassed(&self) -> bool {
+        self.bypassed_for_session
     }
 
     fn record_success(&mut self) {
         self.consecutive_failures = 0;
-        self.opened_until = None;
+        self.bypassed_for_session = false;
+        self.last_failure = None;
     }
 
-    fn record_failure(&mut self) {
+    fn record_failure(&mut self, reason: String) {
         self.consecutive_failures += 1;
-        if self.consecutive_failures >= 3 {
-            self.opened_until = Some(Instant::now() + Duration::from_secs(120));
-            self.consecutive_failures = 0;
+        self.last_failure = Some(reason);
+        if self.consecutive_failures >= 2 {
+            self.bypassed_for_session = true;
+            tracing::warn!(
+                "rustypipe bypassed for session after {} consecutive failures; routing straight to yt-dlp",
+                self.consecutive_failures
+            );
+        }
+    }
+
+    fn reset(&mut self) {
+        self.consecutive_failures = 0;
+        self.bypassed_for_session = false;
+        self.last_failure = None;
+    }
+
+    fn status(&self) -> ResolverStatus {
+        ResolverStatus {
+            rustypipe_bypassed: self.bypassed_for_session,
+            consecutive_failures: self.consecutive_failures,
+            last_failure: self.last_failure.clone(),
         }
     }
 }
@@ -51,7 +82,7 @@ impl CircuitBreaker {
 pub struct YtmAudioResolver {
     rp: RustyPipeClient,
     url_cache: Mutex<LruCache<String, ResolvedStream>>,
-    rp_breaker: Mutex<CircuitBreaker>,
+    rp_breaker: Mutex<SessionCircuitBreaker>,
     ytdlp_path: Mutex<Option<String>>,
 }
 
@@ -60,13 +91,23 @@ impl YtmAudioResolver {
         Self {
             rp: RustyPipeClient::new(storage_dir),
             url_cache: Mutex::new(LruCache::new(NonZeroUsize::new(256).unwrap())),
-            rp_breaker: Mutex::new(CircuitBreaker::new()),
+            rp_breaker: Mutex::new(SessionCircuitBreaker::new()),
             ytdlp_path: Mutex::new(ytdlp_path),
         }
     }
 
     pub fn set_ytdlp_path(&self, path: Option<String>) {
         *self.ytdlp_path.lock().unwrap() = path;
+    }
+
+    pub fn resolver_status(&self) -> ResolverStatus {
+        self.rp_breaker.lock().unwrap().status()
+    }
+
+    pub fn reset_rustypipe_breaker(&self) -> ResolverStatus {
+        let mut b = self.rp_breaker.lock().unwrap();
+        b.reset();
+        b.status()
     }
 
     pub fn invalidate_url(&self, video_id: &str) {
@@ -91,8 +132,8 @@ impl YtmAudioResolver {
         prefer_opus: bool,
     ) -> Result<ResolvedStream, CoreError> {
         self.invalidate_url(video_id);
-        let rp_open = self.rp_breaker.lock().unwrap().is_open();
-        if !rp_open {
+        let rp_bypassed = self.rp_breaker.lock().unwrap().is_bypassed();
+        if !rp_bypassed {
             match self.rp.resolve_stream(video_id, prefer_opus).await {
                 Ok(stream) => {
                     self.rp_breaker.lock().unwrap().record_success();
@@ -103,13 +144,14 @@ impl YtmAudioResolver {
                     return Ok(stream);
                 }
                 Err(e) => {
-                    tracing::warn!("rustypipe resolve failed for {video_id}: {e}");
-                    self.rp_breaker.lock().unwrap().record_failure();
+                    let msg = e.to_string();
+                    tracing::warn!("rustypipe resolve failed for {video_id}: {msg}");
+                    self.rp_breaker.lock().unwrap().record_failure(msg);
                 }
             }
         }
 
-        // Desktop yt-dlp fallback
+        // Desktop yt-dlp fallback (direct fast-path once session breaker is tripped)
         let custom_path = self.ytdlp_path.lock().unwrap().clone();
         let stream =
             ytdlp_fallback::resolve_via_ytdlp(video_id, prefer_opus, custom_path.as_deref())
@@ -147,5 +189,31 @@ impl AudioResolver for YtmAudioResolver {
             }
         }
         self.resolve_fresh(video_id, prefer_opus).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_breaker_trips_after_two_failures_and_resets_manually() {
+        let mut b = SessionCircuitBreaker::new();
+        assert!(!b.is_bypassed());
+        b.record_failure("deobfuscation cipher error 1".into());
+        assert!(!b.is_bypassed());
+        assert_eq!(b.status().consecutive_failures, 1);
+
+        b.record_failure("deobfuscation cipher error 2".into());
+        assert!(b.is_bypassed());
+        assert_eq!(b.status().consecutive_failures, 2);
+        assert!(b.status().last_failure.is_some());
+
+        // Stays bypassed until manual reset
+        assert!(b.is_bypassed());
+        b.reset();
+        assert!(!b.is_bypassed());
+        assert_eq!(b.status().consecutive_failures, 0);
+        assert!(b.status().last_failure.is_none());
     }
 }

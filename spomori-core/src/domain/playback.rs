@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::dsp::EqConfig;
+use super::dsp::{DspPreset, DspStudioConfig, EqConfig};
 use super::media::Track;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +39,29 @@ impl RepeatMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SleepTimerMode {
+    Off,
+    Minutes { minutes: u32 },
+    EndOfTrack,
+}
+
+impl Default for SleepTimerMode {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSummary {
+    pub id: String,
+    pub name: String,
+    pub track_count: usize,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueEntry {
     pub uid: String,
@@ -62,6 +85,13 @@ pub struct PlaybackSnapshot {
     pub crossfade_secs: f32,
     pub replaygain_enabled: bool,
     pub eq: EqConfig,
+    pub dsp: DspStudioConfig,
+    pub loop_a_ms: Option<u64>,
+    pub loop_b_ms: Option<u64>,
+    pub sleep_timer_active: bool,
+    pub sleep_timer_end_of_track: bool,
+    pub sleep_timer_remaining_ms: Option<u64>,
+    pub active_queue_id: String,
     pub queue_index: usize,
     pub queue_len: usize,
     pub audio_codec: Option<String>,
@@ -83,6 +113,13 @@ impl Default for PlaybackSnapshot {
             crossfade_secs: 0.0,
             replaygain_enabled: true,
             eq: EqConfig::default(),
+            dsp: DspStudioConfig::default(),
+            loop_a_ms: None,
+            loop_b_ms: None,
+            sleep_timer_active: false,
+            sleep_timer_end_of_track: false,
+            sleep_timer_remaining_ms: None,
+            active_queue_id: "default".into(),
             queue_index: 0,
             queue_len: 0,
             audio_codec: None,
@@ -138,6 +175,22 @@ pub enum PlayerCommand {
     SetEq {
         config: EqConfig,
     },
+    SetDsp {
+        config: DspStudioConfig,
+    },
+    ApplyDspPreset {
+        preset: DspPreset,
+    },
+    SetLoopA {
+        ms: Option<u64>,
+    },
+    SetLoopB {
+        ms: Option<u64>,
+    },
+    ClearLoop,
+    SetSleepTimer {
+        mode: SleepTimerMode,
+    },
     #[serde(rename_all = "camelCase")]
     EnqueueNext {
         #[serde(alias = "track_uri")]
@@ -160,6 +213,15 @@ pub enum PlayerCommand {
     },
     JumpToQueueIndex {
         index: usize,
+    },
+    SwitchQueue {
+        id: String,
+    },
+    CreateQueue {
+        name: String,
+    },
+    DeleteQueue {
+        id: String,
     },
     ClearUpNext,
     ReloadCurrentTrackStream,

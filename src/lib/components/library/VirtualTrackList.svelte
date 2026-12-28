@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Clock, Download, Heart, ListPlus, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
+  import { ArrowDown, ArrowUp, Clock, Download, Heart, ListEnd, ListPlus, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -138,7 +138,7 @@
   </div>
 
   <!-- Column Header -->
-  <div class="grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_168px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
+  <div class="grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_196px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
     <button onclick={() => toggleSort("position")} class="text-center hover:text-white cursor-pointer">#</button>
     <button onclick={() => toggleSort("title")} class="flex items-center gap-1 text-left hover:text-white cursor-pointer">
       Title
@@ -178,7 +178,7 @@
               onkeydown={(e) => {
                 if (e.key === "Enter") playFromRow(windowOffset + idx, t);
               }}
-              class="group grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_168px_64px] items-center gap-3 px-3 rounded-md hover:bg-white/[0.08] transition-colors"
+              class="group grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_196px_64px] items-center gap-3 px-3 rounded-md hover:bg-white/[0.08] transition-colors"
               style="height: {ROW_H}px;"
             >
               <button
@@ -226,6 +226,16 @@
                   title="Play next"
                 >
                   <ListPlus class="w-4 h-4" />
+                </button>
+                <button
+                  onclick={() => {
+                    sendCmd({ type: "enqueueEnd", trackUri: t.uri });
+                    pushToast(`Added "${t.title}" to end of queue`);
+                  }}
+                  class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer"
+                  title="Add to end of queue"
+                >
+                  <ListEnd class="w-4 h-4" />
                 </button>
                 <button
                   onclick={async () => {

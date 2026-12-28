@@ -5,6 +5,8 @@ import type {
   ArtistDetail,
   AuthStatus,
   CacheStats,
+  DspPreset,
+  DspStudioConfig,
   EqConfig,
   EqPreset,
   FollowedArtist,
@@ -17,6 +19,7 @@ import type {
   PlayerCommand,
   PlaylistSummary,
   QueueView,
+  ResolverStatus,
   SavedAlbum,
   SearchResults,
   TrackWindowPage,
@@ -121,4 +124,10 @@ export const api = {
     invoke<number>("download_playlist", { playlistUri }),
   startRadio: (trackUri: string, playImmediately = true) =>
     invoke<number>("start_radio", { trackUri, playImmediately }),
+  getResolverStatus: () => invoke<ResolverStatus>("get_resolver_status"),
+  resetRustypipeBreaker: () => invoke<ResolverStatus>("reset_rustypipe_breaker"),
+  setDspConfig: (config: DspStudioConfig) =>
+    invoke<DspStudioConfig>("set_dsp_config", { config }),
+  applyDspPreset: (preset: DspPreset) =>
+    invoke<[DspStudioConfig, EqConfig]>("apply_dsp_preset", { preset }),
 };

@@ -18,8 +18,8 @@ use crate::audio::output::AudioSink;
 use crate::cache::UnifiedCacheManager;
 use crate::db::{state_repo, tracks_repo, Database};
 use crate::domain::{
-    db_to_linear, AppSettings, EqConfig, PlaybackSnapshot, PlaybackStatus, PlayerCommand,
-    PlayerEvent, QueueEntry,
+    db_to_linear, AppSettings, DspPreset, DspStudioConfig, EqConfig, PlaybackSnapshot,
+    PlaybackStatus, PlayerCommand, PlayerEvent, QueueEntry, QueueSummary, SleepTimerMode,
 };
 use crate::error::CoreError;
 use crate::matcher::SmartMatcher;
@@ -53,6 +53,8 @@ struct EngineState {
     queue: PlayQueue,
     settings: AppSettings,
     position_offset_ms: u64,
+    sleep_deadline_unix_ms: Option<i64>,
+    sleep_end_of_track: bool,
 }
 
 impl PlaybackEngine {
@@ -73,10 +75,16 @@ impl PlaybackEngine {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let dsp: DspStudioConfig = db
+            .read(|c| state_repo::get_setting::<DspStudioConfig>(c, "dsp_config"))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
 
         let mut queue = PlayQueue::default();
         let mut snapshot = PlaybackSnapshot {
             eq: eq.clone(),
+            dsp: dsp.clone(),
             crossfade_secs: settings.crossfade_secs.clamp(0.0, 12.0),
             replaygain_enabled: settings.replaygain_enabled,
             ..Default::default()
@@ -108,7 +116,7 @@ impl PlaybackEngine {
             }
         }
 
-        let sink = AudioSink::open_default(&eq)
+        let sink = AudioSink::open_default(&eq, &dsp)
             .map(Arc::new)
             .map_err(|e| tracing::warn!("Audio sink init deferred: {e}"))
             .ok();
@@ -128,6 +136,8 @@ impl PlaybackEngine {
                 queue,
                 settings,
                 position_offset_ms: 0,
+                sleep_deadline_unix_ms: None,
+                sleep_end_of_track: false,
             })),
             decode_cancel: Arc::new(Mutex::new(None)),
             standby_cancel: Arc::new(Mutex::new(None)),
@@ -149,6 +159,41 @@ impl PlaybackEngine {
     pub fn queue_entries(&self) -> (Vec<QueueEntry>, usize) {
         let st = self.state.lock().unwrap();
         (st.queue.entries.clone(), st.queue.current_index)
+    }
+
+    pub fn list_queues(&self) -> Vec<QueueSummary> {
+        self.state.lock().unwrap().queue.list_workspaces()
+    }
+
+    pub fn set_dsp(&self, config: DspStudioConfig) -> Result<DspStudioConfig, CoreError> {
+        let clean = config.sanitized();
+        self.db
+            .write(|c| state_repo::set_setting(c, "dsp_config", &clean))?;
+        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+            sink.send_cmd(RtDspCmd::SetDsp {
+                speed: clean.speed,
+                pitch_ratio: clean.pitch_ratio(),
+                reverb_wet: clean.reverb_wet,
+                reverb_room: clean.reverb_room_size,
+            });
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            st.snapshot.dsp = clean.clone();
+        }
+        self.emit_state();
+        Ok(clean)
+    }
+
+    pub fn apply_dsp_preset(&self, preset: DspPreset) -> Result<(DspStudioConfig, EqConfig), CoreError> {
+        let (dsp_cfg, eq_opt) = DspStudioConfig::from_preset(preset);
+        let dsp = self.set_dsp(dsp_cfg)?;
+        let eq = if let Some(eq_cfg) = eq_opt {
+            self.set_eq(eq_cfg)?
+        } else {
+            self.snapshot().eq
+        };
+        Ok((dsp, eq))
     }
 
     pub fn update_settings_cache(&self, settings: AppSettings) {
@@ -190,6 +235,8 @@ impl PlaybackEngine {
                     let mut st = self.state.lock().unwrap();
                     st.queue.set_context(None, vec![track_uri.clone()], 0);
                     st.snapshot.context_uri = None;
+                    st.snapshot.loop_a_ms = None;
+                    st.snapshot.loop_b_ms = None;
                     st.snapshot.queue_index = 0;
                     st.snapshot.queue_len = 1;
                 }
@@ -210,6 +257,8 @@ impl PlaybackEngine {
                     st.queue
                         .set_context(Some(context_uri.clone()), track_uris, start_index);
                     st.snapshot.context_uri = Some(context_uri);
+                    st.snapshot.loop_a_ms = None;
+                    st.snapshot.loop_b_ms = None;
                     st.snapshot.queue_index = st.queue.current_index;
                     st.snapshot.queue_len = st.queue.entries.len();
                     st.queue.current().map(|e| e.track_uri.clone())
@@ -233,6 +282,7 @@ impl PlaybackEngine {
                     self.start_track_by_uri(u, pos);
                 } else {
                     if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+                        sink.send_cmd(RtDspCmd::SetFadeMultiplier(1.0));
                         sink.send_cmd(RtDspCmd::SetPlaying(true));
                     }
                     self.state.lock().unwrap().snapshot.status = PlaybackStatus::Playing;
@@ -258,6 +308,8 @@ impl PlaybackEngine {
                 let next_uri = {
                     let mut st = self.state.lock().unwrap();
                     let u = st.queue.advance();
+                    st.snapshot.loop_a_ms = None;
+                    st.snapshot.loop_b_ms = None;
                     st.snapshot.queue_index = st.queue.current_index;
                     st.snapshot.queue_len = st.queue.entries.len();
                     u
@@ -286,6 +338,8 @@ impl PlaybackEngine {
                     let prev_uri = {
                         let mut st = self.state.lock().unwrap();
                         let u = st.queue.previous();
+                        st.snapshot.loop_a_ms = None;
+                        st.snapshot.loop_b_ms = None;
                         st.snapshot.queue_index = st.queue.current_index;
                         u
                     };
@@ -370,6 +424,131 @@ impl PlaybackEngine {
             PlayerCommand::SetEq { config } => {
                 let _ = self.set_eq(config)?;
             }
+            PlayerCommand::SetDsp { config } => {
+                let _ = self.set_dsp(config)?;
+            }
+            PlayerCommand::ApplyDspPreset { preset } => {
+                let _ = self.apply_dsp_preset(preset)?;
+            }
+            PlayerCommand::SetLoopA { ms } => {
+                {
+                    let mut st = self.state.lock().unwrap();
+                    st.snapshot.loop_a_ms = ms;
+                    if let (Some(a), Some(b)) = (st.snapshot.loop_a_ms, st.snapshot.loop_b_ms) {
+                        if b <= a {
+                            st.snapshot.loop_b_ms = None;
+                        }
+                    }
+                }
+                self.cancel_standby();
+                self.emit_state();
+            }
+            PlayerCommand::SetLoopB { ms } => {
+                {
+                    let mut st = self.state.lock().unwrap();
+                    if let (Some(a), Some(b)) = (st.snapshot.loop_a_ms, ms) {
+                        if b > a {
+                            st.snapshot.loop_b_ms = Some(b);
+                        }
+                    } else if ms.is_none() {
+                        st.snapshot.loop_b_ms = None;
+                    }
+                }
+                self.cancel_standby();
+                self.emit_state();
+            }
+            PlayerCommand::ClearLoop => {
+                {
+                    let mut st = self.state.lock().unwrap();
+                    st.snapshot.loop_a_ms = None;
+                    st.snapshot.loop_b_ms = None;
+                }
+                self.emit_state();
+            }
+            PlayerCommand::SetSleepTimer { mode } => {
+                let mut st = self.state.lock().unwrap();
+                match mode {
+                    SleepTimerMode::Off => {
+                        st.sleep_deadline_unix_ms = None;
+                        st.sleep_end_of_track = false;
+                        st.snapshot.sleep_timer_active = false;
+                        st.snapshot.sleep_timer_end_of_track = false;
+                        st.snapshot.sleep_timer_remaining_ms = None;
+                        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+                            sink.send_cmd(RtDspCmd::SetFadeMultiplier(1.0));
+                        }
+                    }
+                    SleepTimerMode::Minutes { minutes } => {
+                        let mins = minutes.clamp(1, 360) as i64;
+                        let now = chrono::Utc::now().timestamp_millis();
+                        st.sleep_deadline_unix_ms = Some(now + mins * 60_000);
+                        st.sleep_end_of_track = false;
+                        st.snapshot.sleep_timer_active = true;
+                        st.snapshot.sleep_timer_end_of_track = false;
+                        st.snapshot.sleep_timer_remaining_ms = Some((mins * 60_000) as u64);
+                        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+                            sink.send_cmd(RtDspCmd::SetFadeMultiplier(1.0));
+                        }
+                    }
+                    SleepTimerMode::EndOfTrack => {
+                        st.sleep_deadline_unix_ms = None;
+                        st.sleep_end_of_track = true;
+                        st.snapshot.sleep_timer_active = true;
+                        st.snapshot.sleep_timer_end_of_track = true;
+                        st.snapshot.sleep_timer_remaining_ms = None;
+                    }
+                }
+                drop(st);
+                self.emit_state();
+            }
+            PlayerCommand::SwitchQueue { id } => {
+                let target_uri = {
+                    let mut st = self.state.lock().unwrap();
+                    if !st.queue.switch_workspace(&id) {
+                        return Err(CoreError::NotFound(format!("queue not found: {id}")));
+                    }
+                    st.snapshot.active_queue_id = st.queue.active_id.clone();
+                    st.snapshot.loop_a_ms = None;
+                    st.snapshot.loop_b_ms = None;
+                    st.snapshot.queue_index = st.queue.current_index;
+                    st.snapshot.queue_len = st.queue.entries.len();
+                    st.snapshot.shuffle = st.queue.shuffle;
+                    st.snapshot.repeat_mode = st.queue.repeat_mode;
+                    st.queue.current().map(|e| e.track_uri.clone())
+                };
+                self.cancel_standby();
+                self.persist_queue();
+                self.emit_queue();
+                self.emit_state();
+                if let Some(u) = target_uri {
+                    self.start_track_by_uri(u, 0);
+                }
+            }
+            PlayerCommand::CreateQueue { name } => {
+                {
+                    let mut st = self.state.lock().unwrap();
+                    let id = st.queue.create_workspace(name);
+                    st.snapshot.active_queue_id = id;
+                    st.snapshot.queue_index = 0;
+                    st.snapshot.queue_len = 0;
+                }
+                self.cancel_standby();
+                self.emit_queue();
+                self.emit_state();
+            }
+            PlayerCommand::DeleteQueue { id } => {
+                {
+                    let mut st = self.state.lock().unwrap();
+                    if st.queue.delete_workspace(&id) {
+                        st.snapshot.active_queue_id = st.queue.active_id.clone();
+                        st.snapshot.queue_index = st.queue.current_index;
+                        st.snapshot.queue_len = st.queue.entries.len();
+                    }
+                }
+                self.cancel_standby();
+                self.emit_queue();
+                self.emit_state();
+            }
             PlayerCommand::EnqueueNext { track_uri } => {
                 {
                     let mut st = self.state.lock().unwrap();
@@ -416,6 +595,8 @@ impl PlaybackEngine {
                         return Ok(());
                     }
                     st.queue.current_index = index;
+                    st.snapshot.loop_a_ms = None;
+                    st.snapshot.loop_b_ms = None;
                     st.snapshot.queue_index = index;
                     st.queue.current().map(|e| e.track_uri.clone())
                 };
@@ -485,17 +666,22 @@ impl PlaybackEngine {
         if dur_ms == 0 || pos_ms >= dur_ms {
             return;
         }
-        let (crossfade_secs, next_uri, prefer_opus, budget_bytes, replaygain_on) = {
+        let (crossfade_secs, next_uri, prefer_opus, budget_bytes, replaygain_on, looping) = {
             let st = self.state.lock().unwrap();
             let next = st.queue.lookahead(1).into_iter().next();
+            let is_loop = st.snapshot.loop_a_ms.is_some() && st.snapshot.loop_b_ms.is_some();
             (
                 st.snapshot.crossfade_secs,
                 next,
                 st.settings.prefer_opus,
                 st.settings.cache_budget_mb * 1024 * 1024,
                 st.settings.replaygain_enabled,
+                is_loop,
             )
         };
+        if looping {
+            return;
+        }
         let remaining_ms = dur_ms.saturating_sub(pos_ms);
         let xfade_ms = (crossfade_secs * 1000.0) as u64;
         let trigger_ms = (xfade_ms + 12_000).max(15_000);
@@ -615,8 +801,11 @@ impl PlaybackEngine {
             .map(|s| s.device_failed.load(Ordering::Relaxed))
             .unwrap_or(true);
         if needs_reopen {
-            let eq = self.state.lock().unwrap().snapshot.eq.clone();
-            let sink = Arc::new(AudioSink::open_default(&eq)?);
+            let (eq, dsp) = {
+                let st = self.state.lock().unwrap();
+                (st.snapshot.eq.clone(), st.snapshot.dsp.clone())
+            };
+            let sink = Arc::new(AudioSink::open_default(&eq, &dsp)?);
             let vol = self.state.lock().unwrap().snapshot.volume;
             sink.send_cmd(RtDspCmd::SetVolume(vol));
             *guard = Some(sink);
@@ -926,13 +1115,47 @@ impl PlaybackEngine {
                 let dur_ms = engine.active_duration_ms.load(Ordering::Relaxed);
                 let decoded_ms = (engine.active_decoded_frames.load(Ordering::Relaxed) * 1000) / sr;
 
-                {
+                let (loop_hit_a, sleep_action) = {
                     let mut st = engine.state.lock().unwrap();
                     st.snapshot.position_ms = pos_ms;
                     if dur_ms > 0 {
                         st.snapshot.duration_ms = dur_ms;
                     }
                     st.snapshot.buffered_ms = decoded_ms;
+
+                    // A-B Section Looper check
+                    let loop_hit = match (st.snapshot.loop_a_ms, st.snapshot.loop_b_ms) {
+                        (Some(a), Some(b)) if b > a && pos_ms >= b => Some(a),
+                        _ => None,
+                    };
+
+                    // Sleep Timer fade-out check (smooth 5s DSP volume fade before pause)
+                    let mut action: Option<u8> = None; // 1 = pause now, 2 = fade
+                    if let Some(deadline) = st.sleep_deadline_unix_ms {
+                        let now = chrono::Utc::now().timestamp_millis();
+                        let rem = (deadline - now).max(0) as u64;
+                        st.snapshot.sleep_timer_remaining_ms = Some(rem);
+                        if rem == 0 {
+                            st.sleep_deadline_unix_ms = None;
+                            st.snapshot.sleep_timer_active = false;
+                            st.snapshot.sleep_timer_remaining_ms = None;
+                            action = Some(1);
+                        } else if rem <= 5_000 {
+                            let mult = (rem as f32 / 5_000.0).clamp(0.0, 1.0);
+                            sink.send_cmd(RtDspCmd::SetFadeMultiplier(mult));
+                        }
+                    }
+                    (loop_hit, action)
+                };
+
+                if let Some(a_ms) = loop_hit_a {
+                    let _ = engine.dispatch(PlayerCommand::Seek { position_ms: a_ms });
+                    continue;
+                }
+                if sleep_action == Some(1) {
+                    let _ = engine.dispatch(PlayerCommand::Pause);
+                    sink.send_cmd(RtDspCmd::SetFadeMultiplier(1.0));
+                    continue;
                 }
 
                 let _ = engine.events.send(PlayerEvent::Tick {
@@ -952,6 +1175,21 @@ impl PlaybackEngine {
                     engine.last_handoff_seq.store(cur_seq, Ordering::Release);
                     let _ = sink.telemetry.deck_a_finished.swap(false, Ordering::AcqRel);
                     let _ = sink.telemetry.deck_b_finished.swap(false, Ordering::AcqRel);
+                    let pause_eot = {
+                        let mut st = engine.state.lock().unwrap();
+                        if st.sleep_end_of_track {
+                            st.sleep_end_of_track = false;
+                            st.snapshot.sleep_timer_active = false;
+                            st.snapshot.sleep_timer_end_of_track = false;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if pause_eot {
+                        let _ = engine.dispatch(PlayerCommand::Pause);
+                        continue;
+                    }
                     let next_track = {
                         let mut st = engine.state.lock().unwrap();
                         let next_uri = st.queue.advance();
@@ -967,6 +1205,8 @@ impl PlaybackEngine {
                             let mut st = engine.state.lock().unwrap();
                             st.snapshot.current_track = Some(nt);
                             st.snapshot.position_ms = 0;
+                            st.snapshot.loop_a_ms = None;
+                            st.snapshot.loop_b_ms = None;
                         }
                         engine.persist_queue();
                         engine.emit_queue();
@@ -982,7 +1222,22 @@ impl PlaybackEngine {
                 let finished = sink.telemetry.deck_a_finished.swap(false, Ordering::AcqRel)
                     || sink.telemetry.deck_b_finished.swap(false, Ordering::AcqRel);
                 if finished {
-                    let _ = engine.dispatch(PlayerCommand::Next);
+                    let pause_eot = {
+                        let mut st = engine.state.lock().unwrap();
+                        if st.sleep_end_of_track {
+                            st.sleep_end_of_track = false;
+                            st.snapshot.sleep_timer_active = false;
+                            st.snapshot.sleep_timer_end_of_track = false;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if pause_eot {
+                        let _ = engine.dispatch(PlayerCommand::Pause);
+                    } else {
+                        let _ = engine.dispatch(PlayerCommand::Next);
+                    }
                 }
             }
         });

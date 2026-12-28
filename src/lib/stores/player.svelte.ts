@@ -1,6 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, formatIpcError } from "../ipc";
-import type { EqConfig, EqPreset, PlaybackSnapshot, PlayerCommand, QueueView } from "../types";
+import type {
+  DspPreset,
+  DspStudioConfig,
+  EqConfig,
+  EqPreset,
+  PlaybackSnapshot,
+  PlayerCommand,
+  QueueView,
+} from "../types";
 import { pushToast } from "./ui.svelte";
 
 const defaultEq: EqConfig = {
@@ -9,6 +17,15 @@ const defaultEq: EqConfig = {
   bandsDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   autoPreamp: true,
   manualPreampDb: 0,
+};
+
+const defaultDsp: DspStudioConfig = {
+  preset: "normal",
+  speed: 1.0,
+  pitchSemitones: 0,
+  tapeLinked: true,
+  reverbWet: 0,
+  reverbRoomSize: 0.65,
 };
 
 export const player = $state<{
@@ -30,11 +47,18 @@ export const player = $state<{
     crossfadeSecs: 0,
     replaygainEnabled: true,
     eq: defaultEq,
+    dsp: defaultDsp,
+    loopAMs: null,
+    loopBMs: null,
+    sleepTimerActive: false,
+    sleepTimerEndOfTrack: false,
+    sleepTimerRemainingMs: null,
+    activeQueueId: "default",
     queueIndex: 0,
     queueLen: 0,
     audioCodec: null,
   },
-  queue: { entries: [], tracks: {}, currentIndex: 0 },
+  queue: { entries: [], tracks: {}, currentIndex: 0, workspaces: [], activeQueueId: "default" },
   initialized: false,
 });
 
@@ -92,6 +116,28 @@ export async function updateEq(config: EqConfig) {
   } catch (e: unknown) {
     const msg = formatIpcError(e, "Failed to update EQ");
     console.error("[spomori:eq]", e);
+    pushToast(msg, "error");
+  }
+}
+
+export async function updateDsp(config: DspStudioConfig) {
+  try {
+    player.snapshot.dsp = await api.setDspConfig(config);
+  } catch (e: unknown) {
+    const msg = formatIpcError(e, "Failed to update DSP");
+    console.error("[spomori:dsp]", e);
+    pushToast(msg, "error");
+  }
+}
+
+export async function applyStudioPreset(preset: DspPreset) {
+  try {
+    const [dsp, eq] = await api.applyDspPreset(preset);
+    player.snapshot.dsp = dsp;
+    player.snapshot.eq = eq;
+  } catch (e: unknown) {
+    const msg = formatIpcError(e, "Failed to apply DSP preset");
+    console.error("[spomori:dsp]", e);
     pushToast(msg, "error");
   }
 }

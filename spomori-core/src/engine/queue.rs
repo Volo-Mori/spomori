@@ -1,8 +1,14 @@
 use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
 
-use crate::domain::{QueueEntry, RepeatMode};
+use crate::domain::{QueueEntry, QueueSummary, RepeatMode};
 
-pub struct PlayQueue {
+/// Named queue workspace so users can switch between mixes without losing state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedQueue {
+    pub id: String,
+    pub name: String,
     pub context_uri: Option<String>,
     pub entries: Vec<QueueEntry>,
     pub original_order: Vec<QueueEntry>,
@@ -11,15 +17,48 @@ pub struct PlayQueue {
     pub repeat_mode: RepeatMode,
 }
 
-impl Default for PlayQueue {
-    fn default() -> Self {
+impl NamedQueue {
+    pub fn new(id: String, name: String) -> Self {
         Self {
+            id,
+            name,
             context_uri: None,
             entries: Vec::new(),
             original_order: Vec::new(),
             current_index: 0,
             shuffle: false,
             repeat_mode: RepeatMode::Off,
+        }
+    }
+}
+
+/// Manages multiple named queues + true cycle-guaranteed Fisher-Yates shuffle
+/// preserving exact back-navigation history so Back always returns to the exact previous song.
+pub struct PlayQueue {
+    pub context_uri: Option<String>,
+    pub entries: Vec<QueueEntry>,
+    pub original_order: Vec<QueueEntry>,
+    pub played_history: Vec<QueueEntry>,
+    pub current_index: usize,
+    pub shuffle: bool,
+    pub repeat_mode: RepeatMode,
+    pub active_id: String,
+    pub workspaces: Vec<NamedQueue>,
+}
+
+impl Default for PlayQueue {
+    fn default() -> Self {
+        let default_ws = NamedQueue::new("default".into(), "Main Queue".into());
+        Self {
+            context_uri: None,
+            entries: Vec::new(),
+            original_order: Vec::new(),
+            played_history: Vec::new(),
+            current_index: 0,
+            shuffle: false,
+            repeat_mode: RepeatMode::Off,
+            active_id: "default".into(),
+            workspaces: vec![default_ws],
         }
     }
 }
@@ -33,8 +72,86 @@ impl PlayQueue {
         }
     }
 
+    pub fn list_workspaces(&self) -> Vec<QueueSummary> {
+        self.workspaces
+            .iter()
+            .map(|w| {
+                let is_active = w.id == self.active_id;
+                QueueSummary {
+                    id: w.id.clone(),
+                    name: w.name.clone(),
+                    track_count: if is_active { self.entries.len() } else { w.entries.len() },
+                    is_active,
+                }
+            })
+            .collect()
+    }
+
+    fn save_active_to_workspace(&mut self) {
+        if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == self.active_id) {
+            ws.context_uri = self.context_uri.clone();
+            ws.entries = self.entries.clone();
+            ws.original_order = self.original_order.clone();
+            ws.current_index = self.current_index;
+            ws.shuffle = self.shuffle;
+            ws.repeat_mode = self.repeat_mode;
+        }
+    }
+
+    pub fn create_workspace(&mut self, name: String) -> String {
+        self.save_active_to_workspace();
+        let trimmed = name.trim();
+        let id = format!("q_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let label = if trimmed.is_empty() {
+            format!("Queue {}", self.workspaces.len() + 1)
+        } else {
+            trimmed.to_string()
+        };
+        let ws = NamedQueue::new(id.clone(), label);
+        self.workspaces.push(ws);
+        self.switch_workspace(&id);
+        id
+    }
+
+    pub fn switch_workspace(&mut self, id: &str) -> bool {
+        if id == self.active_id {
+            return true;
+        }
+        self.save_active_to_workspace();
+        let Some(ws) = self.workspaces.iter().find(|w| w.id == id).cloned() else {
+            return false;
+        };
+        self.active_id = ws.id;
+        self.context_uri = ws.context_uri;
+        self.entries = ws.entries;
+        self.original_order = ws.original_order;
+        self.current_index = ws.current_index.min(self.entries.len().saturating_sub(1));
+        self.shuffle = ws.shuffle;
+        self.repeat_mode = ws.repeat_mode;
+        self.played_history.clear();
+        true
+    }
+
+    pub fn delete_workspace(&mut self, id: &str) -> bool {
+        if self.workspaces.len() <= 1 || id == "default" {
+            return false;
+        }
+        let idx = match self.workspaces.iter().position(|w| w.id == id) {
+            Some(i) => i,
+            None => return false,
+        };
+        self.workspaces.remove(idx);
+        if self.active_id == id {
+            let next_id = self.workspaces[0].id.clone();
+            self.active_id = "__deleted__".into();
+            self.switch_workspace(&next_id);
+        }
+        true
+    }
+
     pub fn set_context(&mut self, context_uri: Option<String>, track_uris: Vec<String>, start_index: usize) {
         self.context_uri = context_uri;
+        self.played_history.clear();
         let orig: Vec<QueueEntry> = track_uris
             .into_iter()
             .map(|u| Self::make_entry(u, false))
@@ -42,9 +159,10 @@ impl PlayQueue {
         self.original_order = orig.clone();
         if self.shuffle && orig.len() > 1 {
             let mut active = orig;
-            let current = active.remove(start_index.min(active.len().saturating_sub(1)));
-            let mut rng = rand::rng();
-            active.shuffle(&mut rng);
+            let safe_idx = start_index.min(active.len().saturating_sub(1));
+            let current = active.remove(safe_idx);
+            // True Fisher-Yates shuffle guaranteeing zero repeats until full cycle finishes
+            Self::fisher_yates(&mut active);
             active.insert(0, current);
             self.entries = active;
             self.current_index = 0;
@@ -52,6 +170,12 @@ impl PlayQueue {
             self.entries = orig;
             self.current_index = start_index.min(self.entries.len().saturating_sub(1));
         }
+        self.save_active_to_workspace();
+    }
+
+    fn fisher_yates(slice: &mut [QueueEntry]) {
+        let mut rng = rand::rng();
+        slice.shuffle(&mut rng);
     }
 
     pub fn current(&self) -> Option<&QueueEntry> {
@@ -78,12 +202,31 @@ impl PlayQueue {
         if self.repeat_mode == RepeatMode::One {
             return self.current().map(|e| e.track_uri.clone());
         }
+        if let Some(cur) = self.current().cloned() {
+            self.played_history.push(cur);
+            if self.played_history.len() > 200 {
+                self.played_history.remove(0);
+            }
+        }
         if self.current_index + 1 < self.entries.len() {
             self.current_index += 1;
+            self.save_active_to_workspace();
             return self.current().map(|e| e.track_uri.clone());
         }
         if self.repeat_mode == RepeatMode::All {
+            if self.shuffle && self.entries.len() > 1 {
+                // Start a fresh Fisher-Yates cycle with zero immediate repeat of the song that just ended
+                let last_uid = self.played_history.last().map(|e| e.uid.clone());
+                Self::fisher_yates(&mut self.entries);
+                if let Some(uid) = last_uid {
+                    if self.entries[0].uid == uid {
+                        let len = self.entries.len();
+                        self.entries.swap(0, len - 1);
+                    }
+                }
+            }
             self.current_index = 0;
+            self.save_active_to_workspace();
             return self.current().map(|e| e.track_uri.clone());
         }
         None
@@ -93,11 +236,20 @@ impl PlayQueue {
         if self.entries.is_empty() {
             return None;
         }
+        // Always return to the exact previous played song in history when available
+        if let Some(prev) = self.played_history.pop() {
+            if let Some(idx) = self.entries.iter().position(|e| e.uid == prev.uid) {
+                self.current_index = idx;
+                self.save_active_to_workspace();
+                return Some(prev.track_uri);
+            }
+        }
         if self.current_index > 0 {
             self.current_index -= 1;
         } else if self.repeat_mode == RepeatMode::All {
             self.current_index = self.entries.len() - 1;
         }
+        self.save_active_to_workspace();
         self.current().map(|e| e.track_uri.clone())
     }
 
@@ -111,8 +263,7 @@ impl PlayQueue {
             if self.entries.len() > 1 {
                 let cur = self.entries.remove(self.current_index.min(self.entries.len() - 1));
                 let mut rest = self.entries.split_off(0);
-                let mut rng = rand::rng();
-                rest.shuffle(&mut rng);
+                Self::fisher_yates(&mut rest);
                 rest.insert(0, cur);
                 self.entries = rest;
                 self.current_index = 0;
@@ -125,16 +276,19 @@ impl PlayQueue {
                 }
             }
         }
+        self.save_active_to_workspace();
     }
 
     pub fn enqueue_next(&mut self, track_uri: String) {
         let entry = Self::make_entry(track_uri, true);
         let insert_at = (self.current_index + 1).min(self.entries.len());
         self.entries.insert(insert_at, entry);
+        self.save_active_to_workspace();
     }
 
     pub fn enqueue_end(&mut self, track_uri: String) {
         self.entries.push(Self::make_entry(track_uri, true));
+        self.save_active_to_workspace();
     }
 
     pub fn remove_by_uid(&mut self, uid: &str) {
@@ -145,6 +299,7 @@ impl PlayQueue {
             } else if self.current_index >= self.entries.len() && !self.entries.is_empty() {
                 self.current_index = self.entries.len() - 1;
             }
+            self.save_active_to_workspace();
         }
     }
 
@@ -161,6 +316,7 @@ impl PlayQueue {
         } else if from > self.current_index && to <= self.current_index {
             self.current_index += 1;
         }
+        self.save_active_to_workspace();
     }
 
     pub fn clear_up_next(&mut self) {
@@ -168,5 +324,60 @@ impl PlayQueue {
             return;
         }
         self.entries.truncate((self.current_index + 1).min(self.entries.len()));
+        self.save_active_to_workspace();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn fisher_yates_shuffle_covers_full_cycle_without_repeats_and_preserves_back_history() {
+        let mut q = PlayQueue::default();
+        let uris: Vec<String> = (0..25).map(|i| format!("spotify:track:{i}")).collect();
+        q.set_shuffle(true);
+        q.set_context(Some("ctx".into()), uris.clone(), 5);
+
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        let first = q.current().unwrap().track_uri.clone();
+        assert_eq!(first, "spotify:track:5");
+        seen.insert(first.clone());
+        order.push(first);
+
+        for _ in 1..25 {
+            let next = q.advance().expect("should advance full cycle");
+            assert!(seen.insert(next.clone()), "repeat detected before cycle ended: {next}");
+            order.push(next);
+        }
+        assert_eq!(seen.len(), 25);
+
+        // Back must walk back in exact reverse order
+        for expected in order.iter().rev().skip(1) {
+            assert_eq!(q.previous().as_deref(), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
+    fn multi_queue_workspaces_preserve_independent_mixes() {
+        let mut q = PlayQueue::default();
+        q.set_context(None, vec!["t:1".into(), "t:2".into()], 0);
+        let q2 = q.create_workspace("Gym Mix".into());
+        q.set_context(None, vec!["g:1".into(), "g:2".into(), "g:3".into()], 1);
+        assert_eq!(q.entries.len(), 3);
+        assert_eq!(q.current().unwrap().track_uri, "g:2");
+
+        assert!(q.switch_workspace("default"));
+        assert_eq!(q.entries.len(), 2);
+        assert_eq!(q.current().unwrap().track_uri, "t:1");
+
+        assert!(q.switch_workspace(&q2));
+        assert_eq!(q.current().unwrap().track_uri, "g:2");
+
+        assert!(q.delete_workspace(&q2));
+        assert_eq!(q.active_id, "default");
+        assert_eq!(q.list_workspaces().len(), 1);
     }
 }

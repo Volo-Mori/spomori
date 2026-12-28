@@ -239,11 +239,15 @@ pub struct QueueView {
     pub entries: Vec<QueueEntry>,
     pub tracks: HashMap<String, Track>,
     pub current_index: usize,
+    pub workspaces: Vec<QueueSummary>,
+    pub active_queue_id: String,
 }
 
 #[tauri::command]
 pub fn get_queue_tracks(state: State<'_, AppState>) -> Result<QueueView, IpcError> {
     let (entries, current_index) = state.runtime.engine.queue_entries();
+    let workspaces = state.runtime.engine.list_queues();
+    let active_queue_id = state.runtime.engine.snapshot().active_queue_id;
     let uris: Vec<String> = entries.iter().map(|e| e.track_uri.clone()).collect();
     let tracks_vec = state
         .runtime
@@ -257,7 +261,39 @@ pub fn get_queue_tracks(state: State<'_, AppState>) -> Result<QueueView, IpcErro
         entries,
         tracks,
         current_index,
+        workspaces,
+        active_queue_id,
     })
+}
+
+#[tauri::command]
+pub fn get_resolver_status(
+    state: State<'_, AppState>,
+) -> Result<spomori_core::ytm::ResolverStatus, IpcError> {
+    Ok(state.runtime.ytm.resolver_status())
+}
+
+#[tauri::command]
+pub fn reset_rustypipe_breaker(
+    state: State<'_, AppState>,
+) -> Result<spomori_core::ytm::ResolverStatus, IpcError> {
+    Ok(state.runtime.ytm.reset_rustypipe_breaker())
+}
+
+#[tauri::command]
+pub fn set_dsp_config(
+    state: State<'_, AppState>,
+    config: DspStudioConfig,
+) -> Result<DspStudioConfig, IpcError> {
+    Ok(state.runtime.engine.set_dsp(config)?)
+}
+
+#[tauri::command]
+pub fn apply_dsp_preset(
+    state: State<'_, AppState>,
+    preset: DspPreset,
+) -> Result<(DspStudioConfig, EqConfig), IpcError> {
+    Ok(state.runtime.engine.apply_dsp_preset(preset)?)
 }
 
 // --- DSP / EQ ---

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Download, Pencil, Play, RefreshCw, Trash2 } from "lucide-svelte";
+  import { Download, Heart, Pencil, Play, RefreshCw, Trash2 } from "lucide-svelte";
   import { api } from "../ipc";
   import { refreshLibrary } from "../stores/library.svelte";
   import { sendCmd } from "../stores/player.svelte";
@@ -122,7 +122,13 @@
     class="px-6 pt-7 pb-5 flex items-end gap-5 shrink-0"
     style="background: linear-gradient(180deg, {accent}33 0%, #121212 100%);"
   >
-    <CachedImage src={summary?.artworkUrl ?? null} alt={headerTitle} className="w-40 h-40 shadow-2xl" />
+    {#if fixedScope?.kind === "liked"}
+      <div class="w-40 h-40 shrink-0 rounded-lg bg-gradient-to-br from-[#1db954]/80 via-[#15803d] to-[#0b3d20] shadow-2xl ring-1 ring-white/15 flex items-center justify-center">
+        <Heart class="w-16 h-16 text-white fill-white drop-shadow-lg" />
+      </div>
+    {:else}
+      <CachedImage src={summary?.artworkUrl ?? null} alt={headerTitle} className="w-40 h-40 shadow-2xl" />
+    {/if}
     <div class="min-w-0 flex-1 space-y-2">
       <div class="text-xs font-semibold uppercase tracking-wider text-white/80">
         {fixedScope ? "Library" : "Playlist"}

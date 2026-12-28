@@ -14,7 +14,7 @@
 
 <section class="mb-7">
   <h2 class="text-xl font-bold text-white mb-3 tracking-tight">{title}</h2>
-  <div class="flex gap-4 overflow-x-auto pb-2">
+  <div class="shelf-scroll flex gap-4 overflow-x-auto pb-2">
     {#each items as item (item.uri)}
       <button
         onclick={() => openItem(item)}
@@ -32,3 +32,13 @@
     {/each}
   </div>
 </section>
+
+<style>
+  .shelf-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .shelf-scroll::-webkit-scrollbar {
+    display: none;
+  }
+</style>

@@ -80,6 +80,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == mini_player::MINI_PLAYER_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if let Some(st) = window.try_state::<AppState>() {
+                        st.set_spectrum_sub(mini_player::MINI_PLAYER_LABEL, false);
+                    }
+                    let _ = window.destroy();
+                }
+                return;
+            }
             if window.label() != "main" {
                 return;
             }

@@ -153,7 +153,7 @@ pub fn record_play(
     context_uri: Option<&str>,
     listened_ms: u64,
     completed: bool,
-) -> Result<(), CoreError> {
+) -> Result<i64, CoreError> {
     conn.execute(
         "INSERT INTO play_history (track_uri, context_uri, played_at, listened_ms, completed)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -164,6 +164,22 @@ pub fn record_play(
             listened_ms as i64,
             i64::from(completed)
         ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn update_play_history(
+    conn: &Connection,
+    id: i64,
+    listened_ms: u64,
+    completed: bool,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE play_history
+         SET listened_ms = MAX(listened_ms, ?1),
+             completed = CASE WHEN completed = 1 THEN 1 ELSE ?2 END
+         WHERE id = ?3",
+        params![listened_ms as i64, i64::from(completed), id],
     )?;
     Ok(())
 }

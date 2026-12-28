@@ -27,7 +27,11 @@
   import SettingsView from "./lib/views/SettingsView.svelte";
   import WrappedView from "./lib/views/WrappedView.svelte";
 
-  const isMiniWindow = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("window") === "mini";
+  const isMiniWindow =
+    typeof window !== "undefined" &&
+    ((window as unknown as { __SPOMORI_WINDOW__?: string }).__SPOMORI_WINDOW__ === "mini" ||
+      window.location.hash === "#mini" ||
+      new URLSearchParams(window.location.search).get("window") === "mini");
   let route = $derived(currentRoute());
   let cinemaOpen = $state(false);
   let bookmarksOpen = $state(false);

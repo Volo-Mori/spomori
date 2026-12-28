@@ -557,7 +557,8 @@ mod tests {
         let t1 = sample_track("spotify:track:1", "Song A", "Artist A");
         db.write(|c| {
             tracks_repo::upsert_track(c, &t1)?;
-            state_repo::record_play(c, &t1.uri, None, 180_000, true)?;
+            let play_id = state_repo::record_play(c, &t1.uri, None, 0, false)?;
+            state_repo::update_play_history(c, play_id, 180_000, true)?;
             state_repo::record_play(c, &t1.uri, None, 5_000, false)?;
             add_bookmark(c, &t1.uri, 42_500, "Best drop")
         })

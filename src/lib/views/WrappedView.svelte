@@ -70,7 +70,7 @@
         <div class="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-white/50">
           <Flame size={14} /> Current Streak
         </div>
-        <div class="mt-2 text-3xl font-bold text-white">{stats.currentStreakDays} <span class="text-base font-normal text-white/50">days</span></div>
+        <div class="mt-2 text-3xl font-bold text-white">{stats.currentStreakDays} <span class="text-base font-normal text-white/50">{stats.currentStreakDays === 1 ? "day" : "days"}</span></div>
       </div>
     </div>
 

@@ -9,6 +9,14 @@
 
   $effect(() => {
     initPlayerStore();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || (e.altKey && e.shiftKey && e.key.toLowerCase() === "m")) {
+        e.preventDefault();
+        api.closeMiniPlayer().catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   });
 
   let track = $derived(player.snapshot.currentTrack);
@@ -34,7 +42,7 @@
 </script>
 
 <div
-  class="flex h-screen w-screen select-none items-center gap-3 overflow-hidden bg-[#111114]/95 px-3 text-white ring-1 ring-white/10"
+  class="flex h-screen w-screen select-none items-center gap-3 overflow-hidden bg-[#121216] px-3 text-white ring-1 ring-white/10"
   data-tauri-drag-region
 >
   {#if track?.artworkUrl}

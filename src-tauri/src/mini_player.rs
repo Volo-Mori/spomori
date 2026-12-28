@@ -1,3 +1,4 @@
+use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const MINI_PLAYER_LABEL: &str = "mini-player";
@@ -10,10 +11,12 @@ pub fn toggle_mini_player(app: &AppHandle) -> Result<bool, String> {
         return Ok(false);
     }
 
-    let url = WebviewUrl::App("index.html?window=mini".into());
+    let url = WebviewUrl::App("index.html".into());
     let _win = WebviewWindowBuilder::new(app, MINI_PLAYER_LABEL, url)
         .title("Spomori Mini")
         .inner_size(368.0, 108.0)
+        .background_color(Color(18, 18, 22, 255))
+        .initialization_script("window.__SPOMORI_WINDOW__ = 'mini';")
         .decorations(false)
         .always_on_top(true)
         .resizable(false)

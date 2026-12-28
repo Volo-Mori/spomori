@@ -336,7 +336,7 @@
       </div>
 
       <!-- Oversized Synced Lyrics Panel with Depth Fade -->
-      <div class="flex min-h-0 flex-col overflow-y-auto pr-4 md:col-span-7">
+      <div class="cinema-lyrics flex min-h-0 flex-col overflow-y-auto pr-4 md:col-span-7">
         {#if !lyrics}
           <div class="m-auto text-sm text-white/40">Loading lyrics…</div>
         {:else if lyrics.instrumental}
@@ -365,12 +365,15 @@
                 </button>
               {:else}
                 <button
-                  class="block w-full text-left text-xl font-semibold leading-snug transition-all duration-300 hover:text-white/85 hover:opacity-100 cursor-pointer md:text-2xl {Math.abs(i - activeIdx) === 1
+                  class="block w-full text-left text-xl font-semibold leading-snug transition-all duration-300 hover:text-white/85 hover:opacity-100 focus:outline-none cursor-pointer md:text-2xl {Math.abs(i - activeIdx) === 1
                     ? 'text-white/55'
                     : i < activeIdx
                       ? 'text-white/25'
                       : 'text-white/35'}"
-                  onclick={() => sendCmd({ type: "seek", positionMs: line.timeMs })}
+                  onclick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    sendCmd({ type: "seek", positionMs: line.timeMs });
+                  }}
                 >
                   {renderText(line.text || "♪")}
                 </button>
@@ -406,5 +409,12 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .cinema-orb-1, .cinema-orb-2 { animation: none; }
+  }
+  .cinema-lyrics {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .cinema-lyrics::-webkit-scrollbar {
+    display: none;
   }
 </style>

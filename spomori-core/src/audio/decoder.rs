@@ -8,7 +8,7 @@ use rtrb::Producer;
 use symphonia_bundle_mp3::{MpaDecoder, MpaReader};
 use symphonia_codec_aac::AacDecoder;
 use symphonia_core::audio::{Audio, GenericAudioBufferRef};
-use symphonia_core::codecs::audio::AudioDecoderOptions;
+use symphonia_core::codecs::audio::{well_known, AudioCodecId, AudioDecoderOptions};
 use symphonia_core::codecs::registry::CodecRegistry;
 use symphonia_core::common::Tier;
 use symphonia_core::errors::Error as SymphError;
@@ -150,7 +150,7 @@ pub fn run_decode_loop(
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .map_err(|e| format!("unsupported codec: {e}"))?;
 
-    codec_label_cb(format!("{:?} {}Hz", audio_params.codec, src_rate));
+    codec_label_cb(format_codec_label(audio_params.codec, src_rate));
 
     if params.start_position_ms > 0 {
         let secs = (params.start_position_ms / 1000) as i64;
@@ -300,5 +300,53 @@ fn append_stereo_frames(buf: &GenericAudioBufferRef<'_>, out: &mut Vec<StereoFra
             }
         }
         _ => {}
+    }
+}
+
+/// Formats a Symphonia `AudioCodecId` and sample rate into a clean badge label
+/// (e.g., `"OPUS · 48 kHz"`, `"AAC · 44.1 kHz"`).
+pub fn format_codec_label(codec: AudioCodecId, sample_rate: u32) -> String {
+    let name = match codec {
+        well_known::CODEC_ID_OPUS => "OPUS",
+        well_known::CODEC_ID_AAC => "AAC",
+        well_known::CODEC_ID_FLAC => "FLAC",
+        well_known::CODEC_ID_MP3 => "MP3",
+        well_known::CODEC_ID_VORBIS => "VORBIS",
+        well_known::CODEC_ID_PCM_S16LE
+        | well_known::CODEC_ID_PCM_S16BE
+        | well_known::CODEC_ID_PCM_S24LE
+        | well_known::CODEC_ID_PCM_S24BE
+        | well_known::CODEC_ID_PCM_S32LE
+        | well_known::CODEC_ID_PCM_S32BE
+        | well_known::CODEC_ID_PCM_F32LE
+        | well_known::CODEC_ID_PCM_F64LE => "PCM",
+        _ => "AUDIO",
+    };
+    if sample_rate == 0 {
+        return name.to_string();
+    }
+    let khz = sample_rate as f32 / 1000.0;
+    let rate_str = if sample_rate % 1000 == 0 {
+        format!("{} kHz", sample_rate / 1000)
+    } else {
+        format!("{khz:.1} kHz")
+    };
+    format!("{name} · {rate_str}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_human_readable_codec_labels() {
+        assert_eq!(format_codec_label(well_known::CODEC_ID_OPUS, 48_000), "OPUS · 48 kHz");
+        assert_eq!(format_codec_label(well_known::CODEC_ID_AAC, 44_100), "AAC · 44.1 kHz");
+        assert_eq!(format_codec_label(well_known::CODEC_ID_FLAC, 96_000), "FLAC · 96 kHz");
+        assert_eq!(format_codec_label(well_known::CODEC_ID_MP3, 44_100), "MP3 · 44.1 kHz");
+        assert_eq!(
+            format_codec_label(AudioCodecId::new(symphonia_core::common::FourCc::new(*b"unkn")), 48_000),
+            "AUDIO · 48 kHz"
+        );
     }
 }

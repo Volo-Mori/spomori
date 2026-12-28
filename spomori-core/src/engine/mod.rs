@@ -59,6 +59,10 @@ struct EngineState {
     position_offset_ms: u64,
     sleep_deadline_unix_ms: Option<i64>,
     sleep_end_of_track: bool,
+    active_play_id: Option<i64>,
+    active_listened_ms: u64,
+    active_last_flush_ms: u64,
+    active_last_tick_pos_ms: Option<u64>,
 }
 
 impl PlaybackEngine {
@@ -142,6 +146,10 @@ impl PlaybackEngine {
                 position_offset_ms: 0,
                 sleep_deadline_unix_ms: None,
                 sleep_end_of_track: false,
+                active_play_id: None,
+                active_listened_ms: 0,
+                active_last_flush_ms: 0,
+                active_last_tick_pos_ms: None,
             })),
             decode_cancel: Arc::new(Mutex::new(None)),
             standby_cancel: Arc::new(Mutex::new(None)),
@@ -306,6 +314,7 @@ impl PlaybackEngine {
                 }
             }
             PlayerCommand::Pause => {
+                self.flush_active_play_history(false);
                 if let Some(sink) = self.sink.lock().unwrap().as_ref() {
                     sink.send_cmd(RtDspCmd::SetPlaying(false));
                 }
@@ -648,7 +657,29 @@ impl PlaybackEngine {
         Ok(())
     }
 
+    fn flush_active_play_history(&self, force_complete: bool) {
+        let update = {
+            let mut st = self.state.lock().unwrap();
+            let id = st.active_play_id;
+            let listened = st.active_listened_ms;
+            let dur = st.snapshot.duration_ms;
+            if let Some(row_id) = id {
+                st.active_last_flush_ms = listened;
+                let completed = force_complete || (dur > 0 && listened * 10 >= dur * 8);
+                Some((row_id, listened, completed))
+            } else {
+                None
+            }
+        };
+        if let Some((row_id, listened, completed)) = update {
+            let _ = self.db.write(|c| {
+                state_repo::update_play_history(c, row_id, listened, completed)
+            });
+        }
+    }
+
     fn stop_playback(&self) {
+        self.flush_active_play_history(false);
         self.cancel_current_decode();
         if let Some(sink) = self.sink.lock().unwrap().as_ref() {
             sink.send_cmd(RtDspCmd::SetPlaying(false));
@@ -907,9 +938,19 @@ impl PlaybackEngine {
         self.media_controls
             .set_metadata(&track, cover_local.as_deref());
 
-        let _ = self.db.write(|c| {
-            state_repo::record_play(c, &track.uri, ctx_uri.as_deref(), 0, false)
-        });
+        // Flush previous track's accumulated listening time before switching
+        self.flush_active_play_history(false);
+        let new_play_id = self
+            .db
+            .write(|c| state_repo::record_play(c, &track.uri, ctx_uri.as_deref(), 0, false))
+            .ok();
+        {
+            let mut st = self.state.lock().unwrap();
+            st.active_play_id = new_play_id;
+            st.active_listened_ms = 0;
+            st.active_last_flush_ms = 0;
+            st.active_last_tick_pos_ms = None;
+        }
 
         let engine = self.clone();
         self.rt.spawn(async move {
@@ -1221,13 +1262,30 @@ impl PlaybackEngine {
                 let dur_ms = engine.active_duration_ms.load(Ordering::Relaxed);
                 let decoded_ms = (engine.active_decoded_frames.load(Ordering::Relaxed) * 1000) / sr;
 
-                let (loop_hit_a, sleep_action) = {
+                let (loop_hit_a, sleep_action, periodic_flush) = {
                     let mut st = engine.state.lock().unwrap();
                     st.snapshot.position_ms = pos_ms;
                     if dur_ms > 0 {
                         st.snapshot.duration_ms = dur_ms;
                     }
                     st.snapshot.buffered_ms = decoded_ms;
+
+                    // Accumulate real active playback time (excludes pause & large seeks)
+                    if let Some(prev) = st.active_last_tick_pos_ms {
+                        if pos_ms > prev && (pos_ms - prev) <= 2_000 {
+                            st.active_listened_ms += pos_ms - prev;
+                        }
+                    }
+                    st.active_last_tick_pos_ms = Some(pos_ms);
+                    let flush_due = st.active_play_id.is_some()
+                        && st.active_listened_ms >= st.active_last_flush_ms + 15_000;
+                    let flush_payload = if flush_due {
+                        st.active_last_flush_ms = st.active_listened_ms;
+                        let completed = dur_ms > 0 && st.active_listened_ms * 10 >= dur_ms * 8;
+                        st.active_play_id.map(|id| (id, st.active_listened_ms, completed))
+                    } else {
+                        None
+                    };
 
                     // A-B Section Looper check
                     let loop_hit = match (st.snapshot.loop_a_ms, st.snapshot.loop_b_ms) {
@@ -1251,8 +1309,14 @@ impl PlaybackEngine {
                             sink.send_cmd(RtDspCmd::SetFadeMultiplier(mult));
                         }
                     }
-                    (loop_hit, action)
+                    (loop_hit, action, flush_payload)
                 };
+
+                if let Some((row_id, listened, completed)) = periodic_flush {
+                    let _ = engine.db.write(|c| {
+                        state_repo::update_play_history(c, row_id, listened, completed)
+                    });
+                }
 
                 if let Some(a_ms) = loop_hit_a {
                     let _ = engine.dispatch(PlayerCommand::Seek { position_ms: a_ms });
@@ -1292,6 +1356,7 @@ impl PlaybackEngine {
                 let cur_seq = sink.telemetry.handoff_seq.load(Ordering::Acquire);
                 let prev_seq = engine.last_handoff_seq.load(Ordering::Acquire);
                 if cur_seq > prev_seq {
+                    engine.flush_active_play_history(true);
                     engine.last_handoff_seq.store(cur_seq, Ordering::Release);
                     let _ = sink.telemetry.deck_a_finished.swap(false, Ordering::AcqRel);
                     let _ = sink.telemetry.deck_b_finished.swap(false, Ordering::AcqRel);

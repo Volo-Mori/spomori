@@ -5,7 +5,9 @@ use spomori_core::audio::spectrum::SpectrumAnalyzer;
 use spomori_core::integrations::scrobble;
 use spomori_core::ports::SecureStore;
 use spomori_core::SpomoriRuntime;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::discord_rpc::{DiscordRpc, DiscordRpcState};
 use crate::media_controls::SystemMediaControls;
@@ -240,6 +242,18 @@ pub fn spawn_event_bridge(
 
 /// Spawns an isolated ephemeral child WebView to log into Spotify, captures `sp_dc` cookie,
 /// stores it securely in OS keyring, and destroys the WebView immediately to reclaim RAM.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub async fn open_ephemeral_spotify_login(
+    _app: AppHandle,
+    _runtime: Arc<SpomoriRuntime>,
+) -> Result<spomori_core::domain::AuthStatus, IpcError> {
+    Err(IpcError {
+        code: "mobile_unsupported".into(),
+        message: "Use Settings -> Pair with Desktop (LAN Sync) or paste sp_dc on Android.".into(),
+    })
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn open_ephemeral_spotify_login(
     app: AppHandle,
     runtime: Arc<SpomoriRuntime>,
@@ -385,6 +399,7 @@ pub async fn open_ephemeral_spotify_login(
     Ok(full_status)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn base64_decode_simple(input: &str) -> Result<Vec<u8>, ()> {
     let lut = |b: u8| -> Option<u8> {
         match b {

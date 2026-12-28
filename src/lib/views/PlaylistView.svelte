@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { Download, Heart, Pencil, Play, RefreshCw, Trash2 } from "lucide-svelte";
+  import { ArrowLeft, Download, Heart, MoreVertical, Pencil, Play, RefreshCw, Shuffle, Trash2 } from "lucide-svelte";
   import { api } from "../ipc";
   import { refreshLibrary } from "../stores/library.svelte";
-  import { sendCmd } from "../stores/player.svelte";
-  import { navigate } from "../stores/router.svelte";
+  import { player, sendCmd } from "../stores/player.svelte";
+  import { goBack, navigate } from "../stores/router.svelte";
   import { pushToast } from "../stores/ui.svelte";
   import type { PlaylistSummary, TrackScope } from "../types";
   import CachedImage from "../components/common/CachedImage.svelte";
@@ -118,8 +118,56 @@
 </script>
 
 <div class="flex flex-col h-full min-h-0">
+  <!-- Mobile 1:1 Spotify Playlist Header -->
   <div
-    class="px-6 pt-7 pb-5 flex items-end gap-5 shrink-0"
+    class="flex md:hidden flex-col px-4 pt-2 pb-3 shrink-0"
+    style="background: linear-gradient(180deg, {accent}55 0%, #121212 100%);"
+  >
+    <button onclick={goBack} class="w-10 h-10 -ml-2 flex items-center justify-center text-white cursor-pointer" aria-label="Back">
+      <ArrowLeft class="w-6 h-6" />
+    </button>
+    <div class="flex justify-center my-2">
+      {#if fixedScope?.kind === "liked"}
+        <div class="w-[200px] h-[200px] rounded-[6px] bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] shadow-2xl flex items-center justify-center">
+          <Heart class="w-20 h-20 text-white fill-white drop-shadow-lg" />
+        </div>
+      {:else}
+        <CachedImage src={summary?.artworkUrl ?? null} alt={headerTitle} rounded="rounded-[6px]" className="w-[200px] h-[200px] shadow-2xl" />
+      {/if}
+    </div>
+    <h1 class="text-[24px] font-bold text-white tracking-tight mt-2 truncate">{headerTitle}</h1>
+    {#if summary?.description}
+      <p class="text-[12px] text-[#b3b3b3] line-clamp-2 mt-0.5">{summary.description}</p>
+    {/if}
+    <div class="flex items-center justify-between mt-3">
+      <div class="flex items-center gap-3 text-[#b3b3b3]">
+        {#if uri && !fixedScope}
+          <button onclick={downloadAll} class="p-1.5 cursor-pointer" aria-label="Download offline"><Download class="w-6 h-6" /></button>
+          <button onclick={dedupeAll} class="p-1.5 cursor-pointer" aria-label="Dedupe"><MoreVertical class="w-6 h-6" /></button>
+        {/if}
+      </div>
+      <div class="flex items-center gap-4">
+        <button
+          onclick={() => sendCmd({ type: "setShuffle", enabled: !player.snapshot.shuffle })}
+          class="p-1.5 cursor-pointer {player.snapshot.shuffle ? 'text-[#1db954]' : 'text-[#b3b3b3]'}"
+          aria-label="Shuffle"
+        >
+          <Shuffle class="w-6 h-6" />
+        </button>
+        <button
+          onclick={playAll}
+          class="w-[50px] h-[50px] rounded-full bg-[#1db954] text-black flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer"
+          aria-label="Play"
+        >
+          <Play class="w-6 h-6 fill-black ml-0.5" />
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Desktop Playlist Header (unchanged) -->
+  <div
+    class="hidden md:flex px-6 pt-7 pb-5 items-end gap-5 shrink-0"
     style="background: linear-gradient(180deg, {accent}33 0%, #121212 100%);"
   >
     {#if fixedScope?.kind === "liked"}

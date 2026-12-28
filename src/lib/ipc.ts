@@ -164,4 +164,14 @@ export const api = {
   toggleMiniPlayer: () => invoke<boolean>("toggle_mini_player"),
   closeMiniPlayer: () => invoke<void>("close_mini_player"),
   preResolveTrack: (trackUri: string) => invoke<boolean>("pre_resolve_track", { trackUri }),
+  startLanSyncOffer: () =>
+    invoke<{ url: string; pin: string; expiresInSecs: number }>("start_lan_sync_offer"),
+  pullLanSyncFromDesktop: (url: string, pin: string) =>
+    invoke<{
+      tracksImported: number;
+      playlistsImported: number;
+      bansImported: number;
+      bookmarksImported: number;
+      authImported: boolean;
+    }>("pull_lan_sync_from_desktop", { url, pin }),
 };

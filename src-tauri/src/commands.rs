@@ -650,3 +650,37 @@ pub async fn pre_resolve_track(
 ) -> Result<bool, IpcError> {
     Ok(state.runtime.pre_resolve_track(&track_uri).await?)
 }
+
+// --- M3 Android: 1-Tap Desktop <-> Android LAN Sync ---
+
+#[tauri::command]
+pub fn start_lan_sync_offer(
+    state: State<'_, AppState>,
+) -> Result<spomori_core::lan_sync::LanSyncOffer, IpcError> {
+    let sp_dc = state
+        .secure_store
+        .get_secret("spotify_sp_dc")
+        .ok()
+        .flatten();
+    let payload = spomori_core::lan_sync::export_payload(&state.runtime.db, sp_dc)?;
+    Ok(spomori_core::lan_sync::start_one_shot_lan_server(payload)?)
+}
+
+#[tauri::command]
+pub async fn pull_lan_sync_from_desktop(
+    state: State<'_, AppState>,
+    url: String,
+    pin: String,
+) -> Result<spomori_core::lan_sync::LanSyncImportReport, IpcError> {
+    let payload =
+        spomori_core::lan_sync::fetch_from_desktop(&state.runtime.http, &url, &pin).await?;
+    if let Some(ref dc) = payload.sp_dc {
+        if !dc.trim().is_empty() {
+            let _ = state.runtime.spotify.auth.set_sp_dc(dc).await;
+        }
+    }
+    Ok(spomori_core::lan_sync::import_payload(
+        &state.runtime.db,
+        payload,
+    )?)
+}

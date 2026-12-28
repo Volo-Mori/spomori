@@ -1,4 +1,5 @@
 pub mod innertube_fast;
+pub mod innertube_search;
 pub mod rustypipe_client;
 pub mod ytdlp_fallback;
 
@@ -167,16 +168,25 @@ impl YtmAudioResolver {
             }
         }
 
-        // 3. Desktop yt-dlp fallback (fast flags + kill_on_drop)
-        let custom_path = self.ytdlp_path.lock().unwrap().clone();
-        let stream =
-            ytdlp_fallback::resolve_via_ytdlp(video_id, prefer_opus, custom_path.as_deref())
-                .await?;
-        self.url_cache
-            .lock()
-            .unwrap()
-            .put(video_id.to_string(), stream.clone());
-        Ok(stream)
+        // 3. Desktop yt-dlp fallback (gated off on Android/iOS so mobile runs 100% pure Rust)
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let custom_path = self.ytdlp_path.lock().unwrap().clone();
+            let stream =
+                ytdlp_fallback::resolve_via_ytdlp(video_id, prefer_opus, custom_path.as_deref())
+                    .await?;
+            self.url_cache
+                .lock()
+                .unwrap()
+                .put(video_id.to_string(), stream.clone());
+            Ok(stream)
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            Err(CoreError::StreamUnavailable(
+                "all pure-Rust stream resolvers failed on mobile".into(),
+            ))
+        }
     }
 }
 

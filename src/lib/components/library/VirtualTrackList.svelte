@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Ban, Clock, Download, Heart, ListEnd, ListPlus, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
+  import { ArrowDown, ArrowUp, Ban, Clock, Download, Heart, ListEnd, ListPlus, MoreVertical, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -149,22 +149,22 @@
 
 <div class="flex flex-col flex-1 min-h-0">
   <!-- Inline Filter Toolbar -->
-  <div class="flex items-center justify-between gap-3 px-6 pb-3">
-    <div class="relative w-72">
+  <div class="flex items-center justify-between gap-3 px-4 md:px-6 pb-3">
+    <div class="relative flex-1 md:flex-none md:w-72">
       <Search class="w-4 h-4 text-[#8c8c8c] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
       <input
         type="text"
         bind:value={filter}
         oninput={onFilterInput}
         placeholder="Filter tracks, artists, albums…"
-        class="w-full h-8 pl-9 pr-3 rounded-md bg-white/[0.08] text-sm text-white placeholder:text-[#8c8c8c] outline-none focus:bg-white/[0.12]"
+        class="w-full h-9 md:h-8 pl-9 pr-3 rounded-md bg-white/[0.08] text-sm text-white placeholder:text-[#8c8c8c] outline-none focus:bg-white/[0.12]"
       />
     </div>
-    <div class="text-xs text-[#a7a7a7]">{totalCount.toLocaleString()} tracks</div>
+    <div class="text-xs text-[#a7a7a7] shrink-0 tabular-nums">{totalCount.toLocaleString()} songs</div>
   </div>
 
-  <!-- Column Header -->
-  <div class="grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
+  <!-- Column Header (Desktop only) -->
+  <div class="hidden md:grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
     <button onclick={() => toggleSort("position")} class="text-center hover:text-white cursor-pointer">#</button>
     <button onclick={() => toggleSort("title")} class="flex items-center gap-1 text-left hover:text-white cursor-pointer">
       Title
@@ -206,12 +206,13 @@
               onkeydown={(e) => {
                 if (e.key === "Enter") playFromRow(windowOffset + idx, t);
               }}
-              class="group grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-3 rounded-md hover:bg-white/[0.08] transition-colors"
+              class="group flex md:grid md:grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-4 md:px-3 rounded-md hover:bg-white/[0.08] transition-colors"
               style="height: {ROW_H}px;"
             >
+              <!-- Desktop index / play -->
               <button
                 onclick={() => playFromRow(windowOffset + idx, t)}
-                class="flex items-center justify-center text-sm text-[#a7a7a7] cursor-pointer"
+                class="hidden md:flex items-center justify-center text-sm text-[#a7a7a7] cursor-pointer"
               >
                 {#if pendingPlayUri === t.uri || (player.snapshot.currentTrack?.uri === t.uri && player.snapshot.status === "buffering")}
                   <span class="w-3.5 h-3.5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full animate-spin"></span>
@@ -223,10 +224,13 @@
                 {/if}
               </button>
 
-              <div class="flex items-center gap-3 min-w-0">
-                <CachedImage src={t.artworkUrl} alt={t.title} className="w-10 h-10" />
-                <div class="min-w-0">
-                  <div class="text-sm font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
+              <button
+                onclick={() => playFromRow(windowOffset + idx, t)}
+                class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <CachedImage src={t.artworkUrl} alt={t.title} rounded="rounded-[4px]" className="w-12 h-12 md:w-10 md:h-10 shrink-0" />
+                <div class="min-w-0 flex-1">
+                  <div class="text-[15px] md:text-sm font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
                     <span class="truncate">{t.title}</span>
                     {#if t.explicit}
                       <span class="text-[9px] font-bold px-1 rounded bg-white/20 text-black leading-tight shrink-0">E</span>
@@ -235,13 +239,22 @@
                       <Pin class="w-3 h-3 text-[#1db954] shrink-0" />
                     {/if}
                   </div>
-                  <div class="text-xs text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
+                  <div class="text-[13px] md:text-xs text-[#b3b3b3] md:text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
                 </div>
-              </div>
+              </button>
 
-              <div class="text-xs text-[#a7a7a7] truncate">{t.albumName}</div>
+              <!-- Mobile single ⋮ menu button -->
+              <button
+                onclick={() => (ui.actionSheetTrack = t)}
+                class="flex md:hidden w-10 h-10 -mr-2 items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer"
+                aria-label="More options"
+              >
+                <MoreVertical class="w-5 h-5" />
+              </button>
 
-              <div class="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+              <div class="hidden md:block text-xs text-[#a7a7a7] truncate">{t.albumName}</div>
+
+              <div class="hidden md:flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
                   onclick={() => toggleLike(t.uri)}
                   class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer"
@@ -321,7 +334,7 @@
                 </button>
               </div>
 
-              <div class="text-xs font-mono text-[#a7a7a7] text-right">
+              <div class="hidden md:block text-xs font-mono text-[#a7a7a7] text-right tabular-nums">
                 {formatDuration(t.durationMs)}
               </div>
             </div>

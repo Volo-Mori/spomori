@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Heart, Play, Search, Wand2 } from "lucide-svelte";
+  import { Heart, MoreVertical, Play, Search, Wand2 } from "lucide-svelte";
   import { api } from "../ipc";
   import { library, toggleLike } from "../stores/library.svelte";
   import { sendCmd } from "../stores/player.svelte";
@@ -45,19 +45,29 @@
   }
 </script>
 
-<div class="p-6 overflow-y-auto h-full">
-  <div class="flex items-center gap-3 mb-5">
+<div class="p-4 md:p-6 overflow-y-auto h-full">
+  <h1 class="md:hidden text-2xl font-extrabold text-white mb-3 tracking-tight">Search</h1>
+  <div class="sticky top-0 z-10 flex items-center gap-3 mb-5 pb-1 bg-[#121212]">
     <div class="relative flex-1 max-w-lg">
-      <Search class="w-4 h-4 text-[#a7a7a7] absolute left-4 top-1/2 -translate-y-1/2" />
+      <Search class="w-4 h-4 text-[#121212] md:text-[#a7a7a7] absolute left-4 top-1/2 -translate-y-1/2" />
       <input
         bind:value={query}
         oninput={onInput}
-        placeholder="What do you want to play?"
-        class="w-full h-11 pl-11 pr-4 rounded-full bg-[#242424] text-sm text-white placeholder:text-[#8c8c8c] outline-none focus:ring-2 focus:ring-white/30"
+        placeholder="What do you want to listen to?"
+        class="w-full h-11 pl-11 pr-9 rounded-md md:rounded-full bg-white md:bg-[#242424] text-sm font-medium md:font-normal text-black md:text-white placeholder:text-[#535353] md:placeholder:text-[#8c8c8c] outline-none focus:ring-2 focus:ring-white/30"
       />
+      {#if query}
+        <button
+          onclick={() => { query = ""; results = null; }}
+          class="absolute right-3 top-1/2 -translate-y-1/2 text-black/60 md:text-white/60 text-sm font-bold cursor-pointer"
+          aria-label="Clear search"
+        >
+          ×
+        </button>
+      {/if}
     </div>
     {#if results}
-      <span class="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/[0.08] text-[#b3b3b3]">
+      <span class="hidden sm:inline text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/[0.08] text-[#b3b3b3]">
         {results.source}
       </span>
     {/if}
@@ -101,28 +111,34 @@
             >
               <button
                 onclick={() => sendCmd({ type: "playTrack", trackUri: t.uri })}
-                class="relative w-10 h-10 shrink-0 cursor-pointer"
+                class="relative w-12 h-12 md:w-10 md:h-10 shrink-0 cursor-pointer"
               >
-                <CachedImage src={t.artworkUrl} alt={t.title} className="w-10 h-10" />
-                <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 rounded-md flex items-center justify-center">
+                <CachedImage src={t.artworkUrl} alt={t.title} rounded="rounded-[4px]" className="w-12 h-12 md:w-10 md:h-10" />
+                <div class="hidden md:flex absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 rounded-md items-center justify-center">
                   <Play class="w-4 h-4 fill-white text-white" />
                 </div>
               </button>
-              <div class="min-w-0 flex-1">
-                <div class="text-sm font-medium text-white truncate">{t.title}</div>
-                <div class="text-xs text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
-              </div>
-              <button onclick={() => toggleLike(t.uri)} class="p-1.5 text-[#b3b3b3] hover:text-white cursor-pointer">
+              <button
+                onclick={() => sendCmd({ type: "playTrack", trackUri: t.uri })}
+                class="min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <div class="text-[15px] md:text-sm font-medium text-white truncate">{t.title}</div>
+                <div class="text-[13px] md:text-xs text-[#b3b3b3] md:text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
+              </button>
+              <button onclick={() => (ui.actionSheetTrack = t)} class="flex md:hidden w-10 h-10 items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More options">
+                <MoreVertical class="w-5 h-5" />
+              </button>
+              <button onclick={() => toggleLike(t.uri)} class="hidden md:block p-1.5 text-[#b3b3b3] hover:text-white cursor-pointer">
                 <Heart class="w-4 h-4 {library.likedUris.has(t.uri) ? 'text-[#1db954] fill-[#1db954]' : ''}" />
               </button>
               <button
                 onclick={() => (ui.fixMatchTrack = t)}
-                class="p-1.5 text-[#b3b3b3] hover:text-[#1db954] opacity-0 group-hover:opacity-100 cursor-pointer"
+                class="hidden md:block p-1.5 text-[#b3b3b3] hover:text-[#1db954] opacity-0 group-hover:opacity-100 cursor-pointer"
                 title="Fix audio match"
               >
                 <Wand2 class="w-4 h-4" />
               </button>
-              <span class="text-xs font-mono text-[#a7a7a7] w-11 text-right">
+              <span class="hidden md:inline text-xs font-mono text-[#a7a7a7] w-11 text-right tabular-nums">
                 {formatDuration(t.durationMs)}
               </span>
             </div>
@@ -143,8 +159,26 @@
   {:else if loading}
     <div class="text-sm text-[#a7a7a7] py-12 text-center">Searching…</div>
   {:else}
-    <div class="text-sm text-[#727272] py-12 text-center">
-      Search songs, artists, albums, or playlists. Works with Spotify or YouTube Music fallback.
+    <h2 class="text-base font-bold text-white mb-3">Browse all</h2>
+    <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 pb-4">
+      {#each [
+        { name: "Pop", color: "#e13300" },
+        { name: "Hip-Hop", color: "#dc148c" },
+        { name: "Phonk", color: "#477d95" },
+        { name: "Indie", color: "#e91429" },
+        { name: "Electronic", color: "#1e3264" },
+        { name: "Lo-Fi", color: "#8d67ab" },
+        { name: "Workout", color: "#148a08" },
+        { name: "Bollywood", color: "#bc5900" },
+      ] as genre}
+        <button
+          onclick={() => { query = genre.name; runSearch(genre.name); }}
+          class="h-24 rounded-lg p-3.5 text-left font-bold text-white text-base relative overflow-hidden active:scale-95 transition-transform cursor-pointer"
+          style="background-color: {genre.color};"
+        >
+          {genre.name}
+        </button>
+      {/each}
     </div>
   {/if}
 </div>

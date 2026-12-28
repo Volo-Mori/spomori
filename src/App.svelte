@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { Home, Search, Heart, BarChart3 } from "lucide-svelte";
   import CachedImage from "./lib/components/common/CachedImage.svelte";
   import ToastHost from "./lib/components/common/ToastHost.svelte";
   import PlayerBar from "./lib/components/layout/PlayerBar.svelte";
+  import MobilePlayerBar from "./lib/components/layout/MobilePlayerBar.svelte";
   import RightDrawer from "./lib/components/layout/RightDrawer.svelte";
   import Sidebar from "./lib/components/layout/Sidebar.svelte";
   import TopBar from "./lib/components/layout/TopBar.svelte";
@@ -11,13 +13,15 @@
   import EqPanel from "./lib/components/modals/EqPanel.svelte";
   import FixMatchModal from "./lib/components/modals/FixMatchModal.svelte";
   import ImporterModal from "./lib/components/modals/ImporterModal.svelte";
+  import MobileNowPlaying from "./lib/components/modals/MobileNowPlaying.svelte";
   import QuickJumpModal from "./lib/components/modals/QuickJumpModal.svelte";
   import ShortcutsModal from "./lib/components/modals/ShortcutsModal.svelte";
+  import TrackActionSheet from "./lib/components/modals/TrackActionSheet.svelte";
   import { api } from "./lib/ipc";
-  import { initLibraryStore, library } from "./lib/stores/library.svelte";
+  import { initLibraryStore, library, syncSpotify } from "./lib/stores/library.svelte";
   import { initPlayerStore, player, sendCmd } from "./lib/stores/player.svelte";
-  import { currentRoute, navigate } from "./lib/stores/router.svelte";
-  import { initUiEvents, ui } from "./lib/stores/ui.svelte";
+  import { canGoBack, currentRoute, goBack, navigate } from "./lib/stores/router.svelte";
+  import { initUiEvents, pushToast, ui } from "./lib/stores/ui.svelte";
   import AlbumView from "./lib/views/AlbumView.svelte";
   import ArtistView from "./lib/views/ArtistView.svelte";
   import HomeView from "./lib/views/HomeView.svelte";
@@ -36,11 +40,55 @@
   let cinemaOpen = $state(false);
   let bookmarksOpen = $state(false);
   let shortcutsOpen = $state(false);
+  let mobilePlayerOpen = $state(false);
+
+  let lastMetaKey = "";
+  $effect(() => {
+    const t = player.snapshot.currentTrack;
+    const playing = player.snapshot.status === "playing";
+    const key = t ? `${t.uri}:${playing}` : "";
+    if (!t || key === lastMetaKey) return;
+    lastMetaKey = key;
+    const bridge = (window as unknown as {
+      SpomoriAndroid?: { updateMediaMetadata?: (title: string, artist: string, isPlaying: boolean) => void };
+    }).SpomoriAndroid;
+    bridge?.updateMediaMetadata?.(t.title, t.artistsDisplay, playing);
+  });
 
   onMount(() => {
     initPlayerStore();
     initLibraryStore();
     initUiEvents();
+
+    (window as unknown as { __handleAndroidBack?: () => boolean }).__handleAndroidBack = () => {
+      if (ui.actionSheetTrack) { ui.actionSheetTrack = null; return true; }
+      if (ui.eqOpen) { ui.eqOpen = false; return true; }
+      if (ui.quickJumpOpen) { ui.quickJumpOpen = false; return true; }
+      if (ui.importerOpen) { ui.importerOpen = false; return true; }
+      if (ui.fixMatchTrack) { ui.fixMatchTrack = null; return true; }
+      if (bookmarksOpen) { bookmarksOpen = false; return true; }
+      if (shortcutsOpen) { shortcutsOpen = false; return true; }
+      if (cinemaOpen) { cinemaOpen = false; return true; }
+      if (mobilePlayerOpen) { mobilePlayerOpen = false; return true; }
+      if (canGoBack()) { goBack(); return true; }
+      if (currentRoute().view !== "home") { navigate({ view: "home" }); return true; }
+      return false;
+    };
+
+    (window as unknown as { __onAndroidSpotifyCookie?: (spDc: string) => void }).__onAndroidSpotifyCookie =
+      async (spDc: string) => {
+        if (!spDc?.trim()) return;
+        try {
+          const st = await api.loginSpotifyManual(spDc.trim());
+          library.auth = st;
+          pushToast("Spotify connected");
+          const stats = await syncSpotify();
+          pushToast(`Synced ${stats.likedTracks} liked songs & ${stats.playlists} playlists`);
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : "Failed to save Spotify session";
+          pushToast(msg, "error");
+        }
+      };
 
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -70,6 +118,7 @@
         cinemaOpen = false;
         bookmarksOpen = false;
         shortcutsOpen = false;
+        mobilePlayerOpen = false;
         return;
       }
       if (!inInput && e.key === "?") {
@@ -106,12 +155,12 @@
 {#if isMiniWindow}
   <MiniPlayer />
 {:else}
-<div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden">
+<div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden" style="padding-top: env(safe-area-inset-top);">
   <!-- Main Three-Pane Workspace -->
-  <div class="flex-1 min-h-0 flex gap-2 p-2 pb-0">
+  <div class="flex-1 min-h-0 flex gap-0 md:gap-2 p-0 md:p-2 md:pb-0">
     <Sidebar />
 
-    <main class="flex-1 min-w-0 min-h-0 bg-[#121212] rounded-lg flex flex-col overflow-hidden">
+    <main class="flex-1 min-w-0 min-h-0 bg-[#121212] rounded-none md:rounded-lg flex flex-col overflow-hidden">
       <TopBar />
       <div class="flex-1 min-h-0 overflow-hidden">
         {#if route.view === "home"}
@@ -174,8 +223,47 @@
     <RightDrawer />
   </div>
 
-  <!-- Persistent Bottom Now Playing Bar -->
+  <!-- Persistent Bottom Now Playing Bar (Desktop) -->
   <PlayerBar />
+
+  <!-- Floating Mini-Player Bar (Mobile < 768px) -->
+  <MobilePlayerBar onexpand={() => (mobilePlayerOpen = true)} />
+
+  <!-- Mobile Bottom Navigation Bar (< 768px, safe-area inset aware, >= 44px touch targets) -->
+  <nav
+    class="flex md:hidden items-center justify-around bg-[#0b0b0e] border-t border-white/[0.08] px-2 pt-1.5"
+    style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom));"
+    aria-label="Mobile Navigation"
+  >
+    <button
+      onclick={() => navigate({ view: "home" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'home' ? 'text-white' : 'text-white/55'}"
+    >
+      <Home class="w-5 h-5" />
+      <span>Home</span>
+    </button>
+    <button
+      onclick={() => navigate({ view: "search" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'search' ? 'text-white' : 'text-white/55'}"
+    >
+      <Search class="w-5 h-5" />
+      <span>Search</span>
+    </button>
+    <button
+      onclick={() => navigate({ view: "liked" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'liked' ? 'text-white' : 'text-white/55'}"
+    >
+      <Heart class="w-5 h-5" />
+      <span>Library</span>
+    </button>
+    <button
+      onclick={() => navigate({ view: "wrapped" })}
+      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'wrapped' ? 'text-white' : 'text-white/55'}"
+    >
+      <BarChart3 class="w-5 h-5" />
+      <span>Wrapped</span>
+    </button>
+  </nav>
 
   <!-- Modals & Toasts -->
   <QuickJumpModal />
@@ -183,8 +271,14 @@
   <ImporterModal />
   <EqPanel />
   <CinemaOverlay open={cinemaOpen} onclose={() => (cinemaOpen = false)} />
+  <MobileNowPlaying
+    open={mobilePlayerOpen}
+    onclose={() => (mobilePlayerOpen = false)}
+    onopenCinema={() => (cinemaOpen = true)}
+  />
   <BookmarksPanel open={bookmarksOpen} onclose={() => (bookmarksOpen = false)} />
   <ShortcutsModal open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
+  <TrackActionSheet />
   <ToastHost />
 </div>
 {/if}

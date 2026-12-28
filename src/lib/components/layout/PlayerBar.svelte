@@ -80,9 +80,9 @@
   }
 </script>
 
-<footer class="h-[80px] bg-black px-4 flex items-center justify-between gap-4 border-t border-white/[0.06] shrink-0 relative">
+<footer class="hidden md:flex h-[80px] bg-black px-4 items-center justify-between gap-4 border-t border-white/[0.06] shrink-0 relative">
   <!-- Left: Now Playing Meta -->
-  <div class="flex items-center gap-3 w-[28%] min-w-[190px]">
+  <div class="flex items-center gap-2.5 md:gap-3 flex-1 md:flex-none md:w-[28%] min-w-0 md:min-w-[190px]">
     {#if track}
       <CachedImage src={track.artworkUrl} alt={track.title} className="w-14 h-14" />
       <div class="min-w-0 flex-1">

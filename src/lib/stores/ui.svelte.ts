@@ -16,14 +16,16 @@ export const ui = $state<{
   importerOpen: boolean;
   eqOpen: boolean;
   fixMatchTrack: Track | null;
+  actionSheetTrack: Track | null;
   toasts: ToastItem[];
 }>({
   sidebarCollapsed: false,
-  drawer: "lyrics",
+  drawer: typeof window !== "undefined" && window.innerWidth >= 768 ? "lyrics" : "closed",
   quickJumpOpen: false,
   importerOpen: false,
   eqOpen: false,
   fixMatchTrack: null,
+  actionSheetTrack: null,
   toasts: [],
 });
 

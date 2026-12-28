@@ -27,8 +27,8 @@
 
 {#if open && track}
   <div
-    class="fixed inset-0 z-50 flex flex-col text-white px-5 pb-8"
-    style="padding-top: max(env(safe-area-inset-top), 14px); background: linear-gradient(180deg, {accent}99 0%, #121212 58%, #09090b 100%);"
+    class="fixed inset-0 z-50 flex flex-col text-white px-5"
+    style="padding-top: max(env(safe-area-inset-top), 14px); padding-bottom: max(2.25rem, calc(env(safe-area-inset-bottom) + 1.25rem)); background-color: #121212; background-image: linear-gradient(180deg, {accent}70 0%, #121212 62%, #09090b 100%);"
     role="dialog"
     tabindex="-1"
     aria-label="Now Playing"

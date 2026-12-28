@@ -22,10 +22,11 @@
 
   const hasAndroidBridge =
     typeof window !== "undefined" &&
-    Boolean(
+    (Boolean(
       (window as unknown as { SpomoriAndroid?: { openSpotifyLogin?: () => void } }).SpomoriAndroid
         ?.openSpotifyLogin
-    );
+    ) ||
+      /Android/i.test(navigator.userAgent));
 
   async function hostLanSync() {
     try {
@@ -127,7 +128,12 @@
 
   async function ephemeralLogin() {
     if (hasAndroidBridge) {
-      (window as unknown as { SpomoriAndroid: { openSpotifyLogin: () => void } }).SpomoriAndroid.openSpotifyLogin();
+      const bridge = (window as unknown as { SpomoriAndroid?: { openSpotifyLogin?: () => void } }).SpomoriAndroid;
+      if (bridge?.openSpotifyLogin) {
+        bridge.openSpotifyLogin();
+      } else {
+        pushToast("Login dialog unavailable — try pasting sp_dc below", "warn");
+      }
       return;
     }
     authBusy = true;
@@ -260,7 +266,7 @@
         <button
           onclick={manualLogin}
           disabled={authBusy || !spDcInput.trim()}
-          class="h-9 px-4 rounded-full bg-[#2a2a2a] hover:bg-[#383838] text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+          class="h-9 px-4 rounded-full bg-[#2a2a2a] hover:bg-[#383838] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
         >
           Save sp_dc
         </button>
@@ -278,7 +284,7 @@
         </div>
         <button
           onclick={() => (ui.eqOpen = true)}
-          class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white cursor-pointer"
+          class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
         >
           Open 10-Band EQ
         </button>

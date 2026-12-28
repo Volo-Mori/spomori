@@ -23,12 +23,18 @@ class MainActivity : TauriActivity() {
     attachJsBridgeIfNeeded()
   }
 
-  private fun attachJsBridgeIfNeeded() {
+  private fun attachJsBridgeIfNeeded(retriesLeft: Int = 12) {
     if (bridgeAttached) return
     val root = window.decorView as? ViewGroup ?: return
-    val wv = findWebView(root) ?: return
-    bridgeAttached = true
-    wv.addJavascriptInterface(SpomoriJsBridge(this, wv), "SpomoriAndroid")
+    val wv = findWebView(root)
+    if (wv != null) {
+      bridgeAttached = true
+      wv.addJavascriptInterface(SpomoriJsBridge(this, wv), "SpomoriAndroid")
+      return
+    }
+    if (retriesLeft > 0) {
+      root.postDelayed({ attachJsBridgeIfNeeded(retriesLeft - 1) }, 150L)
+    }
   }
 
   private fun findWebView(view: View): WebView? {

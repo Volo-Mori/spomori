@@ -156,13 +156,20 @@ pub fn run_decode_loop(
         let secs = (params.start_position_ms / 1000) as i64;
         let ns = ((params.start_position_ms % 1000) * 1_000_000) as u32;
         if let Some(t) = Time::try_new(secs, ns) {
-            let _ = format.seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time: t,
-                    track_id: Some(track_id),
-                },
-            );
+            let seek_req = SeekTo::Time {
+                time: t,
+                track_id: Some(track_id),
+            };
+            if format.seek(SeekMode::Accurate, seek_req).is_err() {
+                let _ = format.seek(
+                    SeekMode::Coarse,
+                    SeekTo::Time {
+                        time: t,
+                        track_id: Some(track_id),
+                    },
+                );
+            }
+            decoder.reset();
         }
         leading_trim = 0;
         let start_out_frames = (params.start_position_ms * params.output_rate as u64) / 1000;

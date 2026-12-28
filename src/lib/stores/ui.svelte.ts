@@ -30,8 +30,9 @@ export const ui = $state<{
 });
 
 export function pushToast(message: string, level: "info" | "warn" | "error" = "info") {
+  if (ui.toasts.some((t) => t.message === message && t.level === level)) return;
   const id = toastSeq++;
-  ui.toasts = [...ui.toasts.slice(-4), { id, level, message }];
+  ui.toasts = [...ui.toasts.slice(-3), { id, level, message }];
   setTimeout(() => {
     ui.toasts = ui.toasts.filter((t) => t.id !== id);
   }, 4200);

@@ -3,7 +3,10 @@
   import { AlertTriangle, Info, XCircle } from "lucide-svelte";
 </script>
 
-<div class="fixed bottom-24 right-5 z-50 flex flex-col gap-2 pointer-events-none">
+<div
+  class="fixed right-4 left-4 md:left-auto md:right-5 md:bottom-24 z-[70] flex flex-col items-center md:items-end gap-2 pointer-events-none"
+  style="bottom: calc(132px + max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)));"
+>
   {#each ui.toasts as t (t.id)}
     <div
       class="pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-lg text-sm font-medium shadow-2xl border max-w-sm

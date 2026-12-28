@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Heart, MoreVertical, Play, Search, Wand2 } from "lucide-svelte";
+  import { Heart, MoreVertical, Play, Search, User, Wand2 } from "lucide-svelte";
   import { api } from "../ipc";
   import { library, toggleLike } from "../stores/library.svelte";
   import { sendCmd } from "../stores/player.svelte";
+  import { navigate } from "../stores/router.svelte";
   import { pushToast, ui } from "../stores/ui.svelte";
   import { formatDuration, type SearchResults } from "../types";
   import CachedImage from "../components/common/CachedImage.svelte";
@@ -45,8 +46,19 @@
   }
 </script>
 
-<div class="p-4 md:p-6 overflow-y-auto h-full">
-  <h1 class="md:hidden text-2xl font-extrabold text-white mb-3 tracking-tight">Search</h1>
+<div class="p-4 md:p-6 pb-32 md:pb-6 overflow-y-auto overflow-x-hidden h-full">
+  <div class="flex md:hidden items-center gap-2.5 mb-3">
+    <button onclick={() => navigate({ view: "settings" })} class="w-8 h-8 rounded-full bg-[#1db954] text-black text-xs font-extrabold flex items-center justify-center shrink-0 overflow-hidden cursor-pointer" aria-label="Settings">
+      {#if library.auth.avatarUrl}
+        <img src={library.auth.avatarUrl} alt="" class="w-full h-full object-cover" />
+      {:else if library.auth.userName?.trim()}
+        {library.auth.userName.trim()[0].toUpperCase()}
+      {:else}
+        <User class="w-4 h-4" />
+      {/if}
+    </button>
+    <h1 class="text-2xl font-extrabold text-white tracking-tight">Search</h1>
+  </div>
   <div class="sticky top-0 z-10 flex items-center gap-3 mb-5 pb-1 bg-[#121212]">
     <div class="relative flex-1 max-w-lg">
       <Search class="w-4 h-4 text-[#121212] md:text-[#a7a7a7] absolute left-4 top-1/2 -translate-y-1/2" />
@@ -173,10 +185,11 @@
       ] as genre}
         <button
           onclick={() => { query = genre.name; runSearch(genre.name); }}
-          class="h-24 rounded-lg p-3.5 text-left font-bold text-white text-base relative overflow-hidden active:scale-95 transition-transform cursor-pointer"
+          class="h-[88px] rounded-lg p-3.5 text-left font-bold text-white text-[15px] relative overflow-hidden active:scale-95 transition-transform cursor-pointer"
           style="background-color: {genre.color};"
         >
-          {genre.name}
+          <span class="relative z-10">{genre.name}</span>
+          <span class="absolute -right-2 -bottom-2 w-14 h-14 rounded-md bg-white/20 rotate-[24deg] shadow-lg"></span>
         </button>
       {/each}
     </div>

@@ -16,8 +16,30 @@ use crate::cache::UnifiedCacheManager;
 use crate::domain::ResolvedStream;
 use crate::ytm::YtmAudioResolver;
 
-const CHUNK_SIZE: u64 = 64 * 1024; // 64 KiB instant-start sparse chunks
+const CHUNK_SIZE: u64 = 64 * 1024; // 64 KiB instant-start sparse chunk unit
+const STEADY_CHUNKS: usize = 4; // Fetch 256 KiB batches after chunk 0 (4x fewer CDN calls)
+const RETRY_BACKOFF_MS: [u64; 3] = [250, 600, 1200];
+const YT_MEDIA_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
 pub const PREWARM_BYTES: u64 = 256 * 1024; // First 256 KiB pre-fetched for next queued track
+
+/// Replaces or appends YouTube's native `&range=start-end` query parameter on `googlevideo.com` URLs.
+pub(crate) fn append_range_query(url: &str, start: u64, end: u64) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, q),
+        None => return format!("{url}?range={start}-{end}"),
+    };
+    let mut kept: Vec<&str> = query
+        .split('&')
+        .filter(|kv| !kv.is_empty() && !kv.starts_with("range="))
+        .collect();
+    let r = format!("range={start}-{end}");
+    kept.push(&r);
+    format!("{base}?{}", kept.join("&"))
+}
+
+fn is_googlevideo_url(url: &str) -> bool {
+    url.contains("googlevideo.com")
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PrewarmMeta {
@@ -373,32 +395,46 @@ impl HttpRangeMediaSource {
         if total_len > 0 && start >= total_len {
             return Ok(false);
         }
+        // Keep chunk 0 at 64 KiB for instant start; batch 256 KiB afterwards to avoid CDN throttling.
+        let batch_chunks = if chunk_idx == 0 { 1 } else { STEADY_CHUNKS };
+        let batch_bytes = CHUNK_SIZE * batch_chunks as u64;
         let end = if total_len > 0 {
-            (start + CHUNK_SIZE - 1).min(total_len.saturating_sub(1))
+            (start + batch_bytes - 1).min(total_len.saturating_sub(1))
         } else {
-            start + CHUNK_SIZE - 1
+            start + batch_bytes - 1
         };
 
         let mut current_url = url;
+        let mut used_query_range = false;
         let mut refreshed = false;
+        let mut transient_retries = 0usize;
 
         loop {
             if self.cancel.load(Ordering::Acquire) {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
             }
             let http = self.http.clone();
-            let req_url = current_url.clone();
+            let req_url = if used_query_range {
+                append_range_query(&current_url, start, end)
+            } else {
+                current_url.clone()
+            };
+            let use_header_range = !used_query_range;
             let range_hdr = format!("bytes={start}-{end}");
             let cancel_poll = self.cancel.clone();
 
             let fetch_res = self.rt.block_on(async move {
                 let fut = async move {
-                    let resp = http
+                    let mut req = http
                         .get(&req_url)
-                        .timeout(Duration::from_secs(12))
-                        .header(RANGE, range_hdr)
-                        .send()
-                        .await?;
+                        .timeout(Duration::from_secs(10));
+                    if is_googlevideo_url(&req_url) {
+                        req = req.header(reqwest::header::USER_AGENT, YT_MEDIA_UA);
+                    }
+                    if use_header_range {
+                        req = req.header(RANGE, range_hdr);
+                    }
+                    let resp = req.send().await?;
                     let status = resp.status();
                     let content_range = resp
                         .headers()
@@ -406,7 +442,7 @@ impl HttpRangeMediaSource {
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_string);
                     let code = status.as_u16();
-                    if code == 403 || code == 410 || code == 416 || (!status.is_success() && code != 206) {
+                    if code == 400 || code == 403 || code == 410 || code == 416 || (!status.is_success() && code != 206) {
                         return Ok::<_, reqwest::Error>((code, content_range, None));
                     }
                     let data = resp.bytes().await?;
@@ -430,14 +466,7 @@ impl HttpRangeMediaSource {
                 Ok((416, _, None)) => {
                     return Ok(false);
                 }
-                Ok((200, _, Some(bytes))) => {
-                    // Only accept 200 OK on chunk 0 (writing full body at offset > 0 would corrupt)
-                    if chunk_idx != 0 {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "server ignored Range header (HTTP 200 on non-zero chunk)",
-                        ));
-                    }
+                Ok((200, _, Some(bytes))) if use_header_range && chunk_idx == 0 => {
                     let mut st = self.state.lock().unwrap();
                     let len = bytes.len() as u64;
                     st.content_length = len;
@@ -448,7 +477,6 @@ impl HttpRangeMediaSource {
                     f.flush()?;
                     self.buffered_bytes.fetch_add(len, Ordering::Relaxed);
                     st.chunks_done = vec![true];
-                    // Drop handle BEFORE rename on Windows!
                     st.file.take();
                     let mime = st.mime_type.clone();
                     if promote_file(&self.part_path, &self.final_path) {
@@ -465,43 +493,74 @@ impl HttpRangeMediaSource {
                     }
                     return Ok(len > 0);
                 }
-                Ok((206, content_range, Some(bytes))) => {
+                Ok((200 | 206, content_range, Some(bytes))) => {
                     let mut st = self.state.lock().unwrap();
                     if st.content_length == 0 {
                         if let Some(cr) = content_range {
-                            if let Some(total_str) = cr.split('/').nth(1) {
-                                if let Ok(tot) = total_str.trim().parse::<u64>() {
-                                    st.content_length = tot;
-                                    let nc = tot.div_ceil(CHUNK_SIZE) as usize;
-                                    st.chunks_done.resize(nc, false);
-                                }
+                            if let Some(tot) = parse_content_range_total(&cr) {
+                                st.content_length = tot;
+                                let nc = tot.div_ceil(CHUNK_SIZE) as usize;
+                                st.chunks_done.resize(nc, false);
                             }
                         }
                     }
                     let expected_len = if st.content_length > 0 {
-                        (st.content_length.saturating_sub(start)).min(CHUNK_SIZE)
+                        (st.content_length.saturating_sub(start)).min(end - start + 1)
                     } else {
                         bytes.len() as u64
                     };
-                    if (bytes.len() as u64) < expected_len {
+                    if (bytes.len() as u64) < expected_len && !bytes.is_empty() && st.content_length > 0 {
+                        // Transient truncated CDN response — retry before failing, never return false EOF
+                        drop(st);
+                        if transient_retries < RETRY_BACKOFF_MS.len() {
+                            let delay = RETRY_BACKOFF_MS[transient_retries];
+                            transient_retries += 1;
+                            self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                            continue;
+                        }
                         return Err(std::io::Error::new(
-                            std::io::ErrorKind::UnexpectedEof,
+                            std::io::ErrorKind::ConnectionReset,
                             format!("short range read: got {} expected {}", bytes.len(), expected_len),
                         ));
                     }
+                    if bytes.is_empty() {
+                        drop(st);
+                        if transient_retries < RETRY_BACKOFF_MS.len() {
+                            let delay = RETRY_BACKOFF_MS[transient_retries];
+                            transient_retries += 1;
+                            self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                            continue;
+                        }
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionReset,
+                            "empty range body before content_length",
+                        ));
+                    }
 
-                    if chunk_idx >= st.chunks_done.len() {
-                        st.chunks_done.resize(chunk_idx + 1, false);
+                    let written_len = bytes.len() as u64;
+                    let chunks_covered = ((written_len + CHUNK_SIZE - 1) / CHUNK_SIZE) as usize;
+                    let last_idx = chunk_idx + chunks_covered.saturating_sub(1);
+                    if last_idx >= st.chunks_done.len() {
+                        st.chunks_done.resize(last_idx + 1, false);
                     }
                     let f = self.ensure_open_file(&mut st)?;
                     f.seek(SeekFrom::Start(start))?;
                     f.write_all(&bytes)?;
                     let _ = f.flush();
-                    st.chunks_done[chunk_idx] = true;
-                    self.buffered_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    // Only mark chunks fully written (or the final partial chunk at EOF)
+                    let full_chunks = (written_len / CHUNK_SIZE) as usize;
+                    for ci in chunk_idx..(chunk_idx + full_chunks) {
+                        st.chunks_done[ci] = true;
+                    }
+                    if st.content_length > 0 && start + written_len >= st.content_length {
+                        let tail = ((st.content_length - 1) / CHUNK_SIZE) as usize;
+                        if tail < st.chunks_done.len() {
+                            st.chunks_done[tail] = true;
+                        }
+                    }
+                    self.buffered_bytes.fetch_add(written_len, Ordering::Relaxed);
 
                     if !st.promoted && st.content_length > 0 && st.chunks_done.iter().all(|&d| d) {
-                        // CRITICAL Windows fix: close OS file handle BEFORE rename!
                         st.file.take();
                         let total = st.content_length;
                         let mime = st.mime_type.clone();
@@ -520,15 +579,21 @@ impl HttpRangeMediaSource {
                     }
                     return Ok(true);
                 }
-                Ok((403 | 410, _, None)) if !refreshed => {
+                Ok((400 | 403, _, None)) if !used_query_range && is_googlevideo_url(&current_url) => {
+                    used_query_range = true;
+                    tracing::debug!("Range header rejected on googlevideo for {}, retrying with &range= query param", self.video_id);
+                    continue;
+                }
+                Ok((400 | 403 | 410, _, None)) if !refreshed => {
                     refreshed = true;
+                    used_query_range = false;
+                    transient_retries = 0;
                     tracing::warn!("HTTP 403/410 mid-stream for {}, refreshing URL", self.video_id);
                     let fresh = self
                         .rt
                         .block_on(self.resolver.resolve_fresh(&self.video_id, self.prefer_opus));
                     match fresh {
                         Ok(s) => {
-                            // Verify format & length parity before stitching onto existing .part file
                             let mime_ok = s.mime_type == expected_mime
                                 || (s.mime_type.contains("webm") && expected_mime.contains("webm"))
                                 || (s.mime_type.contains("mp4") && expected_mime.contains("mp4"));
@@ -552,12 +617,26 @@ impl HttpRangeMediaSource {
                         }
                     }
                 }
+                Ok((status, _, _)) if status >= 500 && transient_retries < RETRY_BACKOFF_MS.len() => {
+                    let delay = RETRY_BACKOFF_MS[transient_retries];
+                    transient_retries += 1;
+                    self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                    continue;
+                }
                 Ok((status, _, _)) => {
                     return Err(std::io::Error::other(format!("HTTP range error {status}")));
                 }
                 Err(e) => {
+                    if transient_retries < RETRY_BACKOFF_MS.len() {
+                        let delay = RETRY_BACKOFF_MS[transient_retries];
+                        transient_retries += 1;
+                        self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                        continue;
+                    }
                     if !refreshed {
                         refreshed = true;
+                        used_query_range = false;
+                        transient_retries = 0;
                         if let Ok(s) = self
                             .rt
                             .block_on(self.resolver.resolve_fresh(&self.video_id, self.prefer_opus))
@@ -571,7 +650,7 @@ impl HttpRangeMediaSource {
                             }
                         }
                     }
-                    return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, e));
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, e));
                 }
             }
         }
@@ -651,7 +730,12 @@ impl Seek for HttpRangeMediaSource {
                 "negative seek",
             ));
         }
-        self.cursor = new_pos as u64;
+        let clamped = if total > 0 {
+            (new_pos as u64).min(total)
+        } else {
+            new_pos as u64
+        };
+        self.cursor = clamped;
         Ok(self.cursor)
     }
 }
@@ -768,5 +852,15 @@ mod tests {
         assert_eq!(parse_content_range_total("bytes 0-65535/1234567"), Some(1_234_567));
         assert_eq!(parse_content_range_total("bytes 0-65535/*"), None);
         assert_eq!(parse_content_range_total("bytes 0-0/0"), None);
+    }
+
+    #[test]
+    fn append_range_query_replaces_existing_range_param() {
+        let u1 = "https://rr1---sn-foo.googlevideo.com/videoplayback?itag=251&range=0-100&mime=audio";
+        let out = append_range_query(u1, 65536, 327679);
+        assert!(!out.contains("range=0-100"));
+        assert!(out.contains("range=65536-327679"));
+        assert!(out.contains("itag=251"));
+        assert!(out.contains("mime=audio"));
     }
 }

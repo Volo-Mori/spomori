@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Home, Search, Heart, BarChart3 } from "lucide-svelte";
+  import { Home, Search, BarChart3 } from "lucide-svelte";
   import CachedImage from "./lib/components/common/CachedImage.svelte";
   import ToastHost from "./lib/components/common/ToastHost.svelte";
   import PlayerBar from "./lib/components/layout/PlayerBar.svelte";
@@ -9,7 +9,6 @@
   import Sidebar from "./lib/components/layout/Sidebar.svelte";
   import TopBar from "./lib/components/layout/TopBar.svelte";
   import BookmarksPanel from "./lib/components/modals/BookmarksPanel.svelte";
-  import CinemaOverlay from "./lib/components/modals/CinemaOverlay.svelte";
   import EqPanel from "./lib/components/modals/EqPanel.svelte";
   import FixMatchModal from "./lib/components/modals/FixMatchModal.svelte";
   import ImporterModal from "./lib/components/modals/ImporterModal.svelte";
@@ -26,10 +25,10 @@
   import ArtistView from "./lib/views/ArtistView.svelte";
   import HomeView from "./lib/views/HomeView.svelte";
   import MiniPlayer from "./lib/views/MiniPlayer.svelte";
+  import MobileLibraryView from "./lib/views/MobileLibraryView.svelte";
   import PlaylistView from "./lib/views/PlaylistView.svelte";
   import SearchView from "./lib/views/SearchView.svelte";
   import SettingsView from "./lib/views/SettingsView.svelte";
-  import WrappedView from "./lib/views/WrappedView.svelte";
 
   const isMiniWindow =
     typeof window !== "undefined" &&
@@ -43,22 +42,62 @@
   let mobilePlayerOpen = $state(false);
 
   let lastMetaKey = "";
+  let lastMetaPushMs = 0;
   $effect(() => {
     const t = player.snapshot.currentTrack;
     const playing = player.snapshot.status === "playing";
+    const pos = Math.floor(player.snapshot.positionMs);
     const key = t ? `${t.uri}:${playing}` : "";
-    if (!t || key === lastMetaKey) return;
+    const now = Date.now();
+    if (!t || (key === lastMetaKey && now - lastMetaPushMs < 4000)) return;
     lastMetaKey = key;
+    lastMetaPushMs = now;
     const bridge = (window as unknown as {
-      SpomoriAndroid?: { updateMediaMetadata?: (title: string, artist: string, isPlaying: boolean) => void };
+      SpomoriAndroid?: {
+        updateMediaMetadata?: (
+          title: string,
+          artist: string,
+          album: string,
+          artUrl: string,
+          durationMs: number,
+          positionMs: number,
+          isPlaying: boolean
+        ) => void;
+      };
     }).SpomoriAndroid;
-    bridge?.updateMediaMetadata?.(t.title, t.artistsDisplay, playing);
+    bridge?.updateMediaMetadata?.(
+      t.title,
+      t.artistsDisplay,
+      t.albumName ?? "",
+      t.artworkUrl ?? "",
+      Math.floor(player.snapshot.durationMs),
+      pos,
+      playing
+    );
   });
 
   onMount(() => {
     initPlayerStore();
     initLibraryStore();
     initUiEvents();
+
+    (window as unknown as { __onAndroidMediaCmd?: (cmd: string, posMs: number) => void }).__onAndroidMediaCmd =
+      (cmd: string, posMs: number) => {
+        if (cmd === "play") sendCmd({ type: "play" });
+        else if (cmd === "pause") sendCmd({ type: "pause" });
+        else if (cmd === "toggle") sendCmd({ type: "togglePlayPause" });
+        else if (cmd === "next") sendCmd({ type: "next" });
+        else if (cmd === "previous") sendCmd({ type: "previous" });
+        else if (cmd === "seek") sendCmd({ type: "seek", positionMs: Math.max(0, Math.floor(posMs)) });
+      };
+
+    const syncOnResume = () => {
+      if (document.visibilityState === "visible") {
+        api.getPlaybackSnapshot().then((s) => (player.snapshot = s)).catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", syncOnResume);
+    window.addEventListener("focus", syncOnResume);
 
     (window as unknown as { __handleAndroidBack?: () => boolean }).__handleAndroidBack = () => {
       if (ui.actionSheetTrack) { ui.actionSheetTrack = null; return true; }
@@ -148,7 +187,11 @@
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", syncOnResume);
+      window.removeEventListener("focus", syncOnResume);
+    };
   });
 </script>
 
@@ -204,6 +247,8 @@
               {/each}
             </div>
           </div>
+        {:else if route.view === "library"}
+          <MobileLibraryView />
         {:else if route.view === "playlist"}
           <PlaylistView uri={route.uri} />
         {:else if route.view === "album"}
@@ -212,7 +257,9 @@
           <ArtistView uri={route.uri} />
         {:else if route.view === "wrapped"}
           <div class="h-full overflow-y-auto">
-            <WrappedView />
+            {#await import("./lib/views/WrappedView.svelte") then M}
+              <M.default />
+            {/await}
           </div>
         {:else if route.view === "settings"}
           <SettingsView />
@@ -226,51 +273,64 @@
   <!-- Persistent Bottom Now Playing Bar (Desktop) -->
   <PlayerBar />
 
-  <!-- Floating Mini-Player Bar (Mobile < 768px) -->
-  <MobilePlayerBar onexpand={() => (mobilePlayerOpen = true)} />
-
-  <!-- Mobile Bottom Navigation Bar (< 768px, safe-area inset aware, >= 44px touch targets) -->
-  <nav
-    class="flex md:hidden items-center justify-around bg-[#0b0b0e] border-t border-white/[0.08] px-2 pt-1.5"
-    style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom), var(--safe-bottom, 0px));"
-    aria-label="Mobile Navigation"
+  <!-- Floating Mini-Player + Bottom Nav with translucent Spotify fade (< 768px) -->
+  <div
+    class="flex md:hidden flex-col fixed left-0 right-0 bottom-0 z-30 pt-5 pointer-events-none"
+    style="background: linear-gradient(to top, #000000 58%, rgba(0,0,0,0.88) 78%, transparent);"
   >
-    <button
-      onclick={() => navigate({ view: "home" })}
-      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'home' ? 'text-white' : 'text-white/55'}"
+    <div class="pointer-events-auto">
+      <MobilePlayerBar onexpand={() => (mobilePlayerOpen = true)} />
+    </div>
+    <nav
+      class="pointer-events-auto flex items-center justify-around px-2 pt-1.5"
+      style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom), var(--safe-bottom, 0px));"
+      aria-label="Mobile Navigation"
     >
-      <Home class="w-5 h-5" />
-      <span>Home</span>
-    </button>
-    <button
-      onclick={() => navigate({ view: "search" })}
-      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'search' ? 'text-white' : 'text-white/55'}"
-    >
-      <Search class="w-5 h-5" />
-      <span>Search</span>
-    </button>
-    <button
-      onclick={() => navigate({ view: "liked" })}
-      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'liked' ? 'text-white' : 'text-white/55'}"
-    >
-      <Heart class="w-5 h-5" />
-      <span>Library</span>
-    </button>
-    <button
-      onclick={() => navigate({ view: "wrapped" })}
-      class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'wrapped' ? 'text-white' : 'text-white/55'}"
-    >
-      <BarChart3 class="w-5 h-5" />
-      <span>Wrapped</span>
-    </button>
-  </nav>
+      <button
+        onclick={() => navigate({ view: "home" })}
+        class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'home' ? 'text-white' : 'text-[#b3b3b3]'}"
+      >
+        <Home class="w-5 h-5" />
+        <span>Home</span>
+      </button>
+      <button
+        onclick={() => navigate({ view: "search" })}
+        class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'search' ? 'text-white' : 'text-[#b3b3b3]'}"
+      >
+        <Search class="w-5 h-5" />
+        <span>Search</span>
+      </button>
+      <button
+        onclick={() => navigate({ view: "library" })}
+        class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'library' || route.view === 'liked' || route.view === 'playlist' ? 'text-white' : 'text-[#b3b3b3]'}"
+      >
+        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="5" x2="4" y2="19" />
+          <line x1="10" y1="5" x2="10" y2="19" />
+          <line x1="15" y1="5.5" x2="20" y2="19" />
+        </svg>
+        <span>Library</span>
+      </button>
+      <button
+        onclick={() => navigate({ view: "wrapped" })}
+        class="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium {route.view === 'wrapped' ? 'text-white' : 'text-[#b3b3b3]'}"
+      >
+        <BarChart3 class="w-5 h-5" />
+        <span>Wrapped</span>
+      </button>
+    </nav>
+  </div>
 
   <!-- Modals & Toasts -->
   <QuickJumpModal />
   <FixMatchModal />
   <ImporterModal />
   <EqPanel />
-  <CinemaOverlay open={cinemaOpen} onclose={() => (cinemaOpen = false)} />
+  {#if cinemaOpen}
+    {#await import("./lib/components/modals/CinemaOverlay.svelte") then M}
+      <M.default open={cinemaOpen} onclose={() => (cinemaOpen = false)} />
+    {/await}
+  {/if}
   <MobileNowPlaying
     open={mobilePlayerOpen}
     onclose={() => (mobilePlayerOpen = false)}

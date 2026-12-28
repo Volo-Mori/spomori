@@ -1,6 +1,8 @@
 package app.spomori.desktop
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -21,6 +23,19 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+    }
+    MediaPlaybackService.commandSink = { cmd, posMs ->
+      hostWebView?.post {
+        hostWebView?.evaluateJavascript(
+          "window.__onAndroidMediaCmd && window.__onAndroidMediaCmd('$cmd', $posMs);",
+          null
+        )
+      }
+    }
     startPlaybackService()
     ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -128,12 +143,24 @@ class SpomoriJsBridge(
   }
 
   @JavascriptInterface
-  fun updateMediaMetadata(title: String, artist: String, isPlaying: Boolean) {
+  fun updateMediaMetadata(
+    title: String,
+    artist: String,
+    album: String,
+    artUrl: String,
+    durationMs: Long,
+    positionMs: Long,
+    isPlaying: Boolean
+  ) {
     try {
       val svc = Intent(activity, MediaPlaybackService::class.java).apply {
         action = MediaPlaybackService.ACTION_UPDATE
         putExtra(MediaPlaybackService.EXTRA_TITLE, title)
         putExtra(MediaPlaybackService.EXTRA_ARTIST, artist)
+        putExtra(MediaPlaybackService.EXTRA_ALBUM, album)
+        putExtra(MediaPlaybackService.EXTRA_ART_URL, artUrl)
+        putExtra(MediaPlaybackService.EXTRA_DURATION_MS, durationMs)
+        putExtra(MediaPlaybackService.EXTRA_POSITION_MS, positionMs)
         putExtra(MediaPlaybackService.EXTRA_PLAYING, isPlaying)
       }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

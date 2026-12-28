@@ -430,6 +430,7 @@ export type Route =
   | { view: "history" }
   | { view: "albums" }
   | { view: "artists" }
+  | { view: "library" }
   | { view: "wrapped" }
   | { view: "playlist"; uri: string }
   | { view: "album"; uri: string }

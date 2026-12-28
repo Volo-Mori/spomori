@@ -49,7 +49,7 @@
   ];
 </script>
 
-<div class="py-3 md:p-6 overflow-y-auto overflow-x-hidden h-full">
+<div class="py-3 pb-32 md:p-6 overflow-y-auto overflow-x-hidden h-full">
   <!-- Mobile 1:1 Spotify header -->
   <div class="flex md:hidden items-center gap-2 px-4 pb-3">
     <button

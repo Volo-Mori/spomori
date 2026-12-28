@@ -120,30 +120,39 @@
 <div class="flex flex-col h-full min-h-0">
   <!-- Mobile 1:1 Spotify Playlist Header -->
   <div
-    class="flex md:hidden flex-col px-4 pt-2 pb-3 shrink-0"
+    class="flex md:hidden flex-col px-4 pt-3 pb-3 shrink-0 relative"
     style="background: linear-gradient(180deg, {accent}aa 0%, #121212 100%);"
   >
-    <button onclick={goBack} class="w-10 h-10 -ml-2 flex items-center justify-center text-white cursor-pointer" aria-label="Back">
-      <ArrowLeft class="w-6 h-6" />
-    </button>
-    <div class="flex justify-center my-2">
-      {#if fixedScope?.kind === "liked"}
-        <div class="w-[200px] h-[200px] rounded-[6px] bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] shadow-2xl flex items-center justify-center">
-          <Heart class="w-20 h-20 text-white fill-white drop-shadow-lg" />
-        </div>
+    <div class="flex items-start justify-between">
+      <button onclick={goBack} class="w-9 h-9 rounded-full bg-black/35 flex items-center justify-center text-white cursor-pointer shrink-0" aria-label="Back">
+        <ArrowLeft class="w-5 h-5" />
+      </button>
+      <div class="my-0.5">
+        {#if fixedScope?.kind === "liked"}
+          <div class="w-[184px] h-[184px] rounded-[6px] bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] shadow-2xl flex items-center justify-center">
+            <Heart class="w-20 h-20 text-white fill-white drop-shadow-lg" />
+          </div>
+        {:else}
+          <CachedImage src={summary?.artworkUrl ?? null} alt={headerTitle} rounded="rounded-[6px]" className="w-[184px] h-[184px] shadow-2xl" />
+        {/if}
+      </div>
+      {#if uri && !fixedScope}
+        <button onclick={dedupeAll} class="w-9 h-9 rounded-full bg-black/35 flex items-center justify-center text-white cursor-pointer shrink-0" aria-label="Dedupe">
+          <MoreVertical class="w-5 h-5" />
+        </button>
       {:else}
-        <CachedImage src={summary?.artworkUrl ?? null} alt={headerTitle} rounded="rounded-[6px]" className="w-[200px] h-[200px] shadow-2xl" />
+        <div class="w-9 h-9 shrink-0"></div>
       {/if}
     </div>
-    <h1 class="text-[24px] font-bold text-white tracking-tight mt-2 truncate">{headerTitle}</h1>
+    <h1 class="text-[24px] font-bold text-white tracking-tight mt-3 truncate">{headerTitle}</h1>
     {#if summary?.description}
       <p class="text-[12px] text-[#b3b3b3] line-clamp-2 mt-0.5">{summary.description}</p>
     {/if}
-    <div class="flex items-center justify-between mt-3">
-      <div class="flex items-center gap-3 text-[#b3b3b3]">
+    <div class="flex items-center justify-between mt-2.5">
+      <div class="flex items-center gap-2 text-[#b3b3b3]">
         {#if uri && !fixedScope}
-          <button onclick={downloadAll} class="p-1.5 cursor-pointer" aria-label="Download offline"><Download class="w-6 h-6" /></button>
-          <button onclick={dedupeAll} class="p-1.5 cursor-pointer" aria-label="Dedupe"><MoreVertical class="w-6 h-6" /></button>
+          <button onclick={downloadAll} class="h-8 px-3 rounded-full bg-white/10 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer" aria-label="Download offline"><Download class="w-3.5 h-3.5" /> Save</button>
+          <button onclick={dedupeAll} class="h-8 px-3 rounded-full bg-white/10 text-xs font-medium text-white cursor-pointer">Dedupe</button>
         {/if}
       </div>
       <div class="flex items-center gap-4">

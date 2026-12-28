@@ -62,7 +62,9 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
         .with_root_certificates(roots)
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Client::builder().use_preconfigured_tls(tls)
+    Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .use_preconfigured_tls(tls)
 }
 
 #[cfg(test)]

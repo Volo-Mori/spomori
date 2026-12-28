@@ -1,4 +1,5 @@
 pub mod innertube_fast;
+pub mod innertube_search;
 pub mod rustypipe_client;
 pub mod ytdlp_fallback;
 

@@ -20,6 +20,13 @@ struct InnerTubeClientProfile {
 
 const CLIENT_PROFILES: &[InnerTubeClientProfile] = &[
     InnerTubeClientProfile {
+        name: "ANDROID_VR",
+        client_name: "ANDROID_VR",
+        client_version: "1.61.48",
+        user_agent: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        client_header_id: "28",
+    },
+    InnerTubeClientProfile {
         name: "IOS",
         client_name: "IOS",
         client_version: "20.10.4",
@@ -74,7 +81,7 @@ struct AdaptiveFormat {
 /// 100% platform-agnostic (powers both Windows desktop and future Android M3).
 pub struct InnerTubeFastResolver {
     http: Client,
-    cooldowns: Mutex<[Option<Instant>; 3]>,
+    cooldowns: Mutex<[Option<Instant>; 4]>,
 }
 
 impl Default for InnerTubeFastResolver {
@@ -94,7 +101,7 @@ impl InnerTubeFastResolver {
             .unwrap_or_else(|_| Client::new());
         Self {
             http,
-            cooldowns: Mutex::new([None, None, None]),
+            cooldowns: Mutex::new([None, None, None, None]),
         }
     }
 
@@ -104,7 +111,7 @@ impl InnerTubeFastResolver {
 
     pub fn reset_cooldowns(&self) {
         if let Ok(mut g) = self.cooldowns.lock() {
-            *g = [None, None, None];
+            *g = [None, None, None, None];
         }
     }
 

@@ -269,34 +269,37 @@ mod impl_mod {
 
     use crate::domain::{MatchCandidate, ResolvedStream, SearchResults, Track};
     use crate::error::CoreError;
+    use crate::ytm::innertube_search::InnerTubeSearchClient;
 
-    /// Pure-Rust mobile stub (avoids `rquickjs-sys` bindings unsupported on Android).
-    /// Streaming on Android runs directly through `InnerTubeFastResolver` (`innertube_fast.rs`).
+    /// Pure-Rust mobile client (zero `rquickjs-sys`, zero `yt-dlp`).
+    /// Search runs via `InnerTubeSearchClient`; playback runs via `InnerTubeFastResolver`.
     pub struct RustyPipeClient {
         _storage_dir: PathBuf,
+        search: InnerTubeSearchClient,
     }
 
     impl RustyPipeClient {
         pub fn new(storage_dir: PathBuf) -> Self {
             Self {
                 _storage_dir: storage_dir,
+                search: InnerTubeSearchClient::new(),
             }
         }
 
         pub async fn search_tracks_candidates(
             &self,
-            _query: &str,
-            _limit: usize,
+            query: &str,
+            limit: usize,
         ) -> Result<Vec<MatchCandidate>, CoreError> {
-            Ok(Vec::new())
+            self.search.search_candidates(query, limit).await
         }
 
         pub async fn search_catalog(
             &self,
-            _query: &str,
-            _limit: u32,
+            query: &str,
+            limit: u32,
         ) -> Result<SearchResults, CoreError> {
-            Ok(SearchResults::default())
+            self.search.search_catalog(query, limit).await
         }
 
         pub async fn fetch_radio_tracks(

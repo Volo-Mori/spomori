@@ -107,9 +107,9 @@
 {#if isMiniWindow}
   <MiniPlayer />
 {:else}
-<div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden">
+<div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden" style="padding-top: env(safe-area-inset-top);">
   <!-- Main Three-Pane Workspace -->
-  <div class="flex-1 min-h-0 flex gap-2 p-2 pb-0">
+  <div class="flex-1 min-h-0 flex gap-0 md:gap-2 p-0 md:p-2 md:pb-0">
     <Sidebar />
 
     <main class="flex-1 min-w-0 min-h-0 bg-[#121212] rounded-lg flex flex-col overflow-hidden">

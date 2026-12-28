@@ -25,6 +25,17 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    signingConfigs {
+        create("release") {
+            val localKey = file("C:/Users/Ashwin Garg/.spomori-keys/spomori-release.jks")
+            if (localKey.exists()) {
+                storeFile = localKey
+                storePassword = System.getenv("SPOMORI_KEY_PASS") ?: "spomori-release-local"
+                keyAlias = "spomori"
+                keyPassword = System.getenv("SPOMORI_KEY_PASS") ?: "spomori-release-local"
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,6 +50,10 @@ android {
             }
         }
         getByName("release") {
+            val localKey = file("C:/Users/Ashwin Garg/.spomori-keys/spomori-release.jks")
+            if (localKey.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                enable = true
             }

@@ -23,6 +23,7 @@ pub enum RtDspCmd {
     StartCrossfadeToOther,
     SwapActiveDeck,
     FlushActiveDeck,
+    FlushStandbyDeck,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,6 +44,7 @@ impl DeckId {
 pub struct RtTelemetry {
     pub active_played_frames: AtomicU64,
     pub active_deck: AtomicU64,
+    pub handoff_seq: AtomicU64,
     pub deck_a_eof: AtomicBool,
     pub deck_b_eof: AtomicBool,
     pub deck_a_finished: AtomicBool,
@@ -54,6 +56,7 @@ impl Default for RtTelemetry {
         Self {
             active_played_frames: AtomicU64::new(0),
             active_deck: AtomicU64::new(0),
+            handoff_seq: AtomicU64::new(0),
             deck_a_eof: AtomicBool::new(false),
             deck_b_eof: AtomicBool::new(false),
             deck_a_finished: AtomicBool::new(false),
@@ -151,6 +154,16 @@ impl DualDeckMixer {
                     self.xfade_pos = 0;
                     self.xfade_in_frames = 0;
                 }
+                RtDspCmd::FlushStandbyDeck => {
+                    let cons = match self.active.other() {
+                        DeckId::A => &mut self.deck_a,
+                        DeckId::B => &mut self.deck_b,
+                    };
+                    while cons.pop().is_ok() {}
+                    self.crossfading = false;
+                    self.xfade_pos = 0;
+                    self.xfade_in_frames = 0;
+                }
             }
         }
     }
@@ -210,6 +223,7 @@ impl DualDeckMixer {
                         self.telemetry
                             .active_deck
                             .store(self.active as u64, Ordering::Release);
+                        self.telemetry.handoff_seq.fetch_add(1, Ordering::Release);
                     }
                 } else if act_ok {
                     l = act_frame[0];
@@ -224,6 +238,7 @@ impl DualDeckMixer {
                         self.telemetry
                             .active_deck
                             .store(self.active as u64, Ordering::Release);
+                        self.telemetry.handoff_seq.fetch_add(1, Ordering::Release);
                         played_delta = 0;
                         reset_played_to = Some(1);
                         l = in_frame[0];
@@ -344,5 +359,28 @@ mod tests {
         let mut buf = [0.0_f32; 20];
         mixer.fill_output(&mut buf, 2);
         assert_eq!(tel.active_deck.load(Ordering::Acquire), DeckId::A as u64);
+    }
+
+    #[test]
+    fn gapless_handoff_has_zero_silent_frames() {
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut b_tx, b_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, tel.clone(), 48_000, &EqConfig::default());
+
+        for _ in 0..10 {
+            a_tx.push([0.6, 0.6]).unwrap();
+            b_tx.push([0.6, 0.6]).unwrap();
+        }
+        tel.deck_a_eof.store(true, Ordering::Release);
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+        cmd_tx.push(RtDspCmd::SetVolume(1.0)).unwrap();
+
+        let mut buf = [0.0_f32; 40]; // 20 stereo frames spans A (10) + B (10)
+        mixer.fill_output(&mut buf, 2);
+        assert_eq!(tel.active_deck.load(Ordering::Acquire), DeckId::B as u64);
+        assert_eq!(tel.handoff_seq.load(Ordering::Acquire), 1);
+        assert!(buf[18].abs() > 0.01 && buf[20].abs() > 0.01, "expected zero silent gap at frame 10");
     }
 }

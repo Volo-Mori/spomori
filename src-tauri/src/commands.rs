@@ -434,3 +434,43 @@ pub fn set_track_audio_pin(
 ) -> Result<bool, IpcError> {
     Ok(state.runtime.cache.set_track_pin(&track_uri, pinned)?)
 }
+
+#[tauri::command]
+pub fn rename_playlist(
+    state: State<'_, AppState>,
+    uri: String,
+    name: String,
+) -> Result<(), IpcError> {
+    Ok(state
+        .runtime
+        .db
+        .write(|c| playlists_repo::rename_playlist(c, &uri, &name))?)
+}
+
+#[tauri::command]
+pub async fn download_track(
+    state: State<'_, AppState>,
+    track_uri: String,
+) -> Result<bool, IpcError> {
+    Ok(state.runtime.download_track(&track_uri).await?)
+}
+
+#[tauri::command]
+pub fn download_playlist(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+) -> Result<u32, IpcError> {
+    Ok(state.runtime.download_playlist(&playlist_uri)?)
+}
+
+#[tauri::command]
+pub async fn start_radio(
+    state: State<'_, AppState>,
+    track_uri: String,
+    play_immediately: bool,
+) -> Result<u32, IpcError> {
+    Ok(state
+        .runtime
+        .start_radio(&track_uri, play_immediately)
+        .await?)
+}

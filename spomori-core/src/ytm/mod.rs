@@ -77,6 +77,14 @@ impl YtmAudioResolver {
         self.rp.search_catalog(query, limit).await
     }
 
+    pub async fn fetch_radio_tracks(
+        &self,
+        video_id: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::domain::Track>, CoreError> {
+        self.rp.fetch_radio_tracks(video_id, limit).await
+    }
+
     pub async fn resolve_fresh(
         &self,
         video_id: &str,

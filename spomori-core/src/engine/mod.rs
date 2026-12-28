@@ -40,6 +40,9 @@ pub struct PlaybackEngine {
     sink: Mutex<Option<Arc<AudioSink>>>,
     state: Arc<Mutex<EngineState>>,
     decode_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    standby_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    standby_track_uri: Arc<Mutex<Option<String>>>,
+    last_handoff_seq: Arc<AtomicU64>,
     consecutive_errors: Arc<AtomicU64>,
     active_decoded_frames: Arc<AtomicU64>,
     active_duration_ms: Arc<AtomicU64>,
@@ -127,6 +130,9 @@ impl PlaybackEngine {
                 position_offset_ms: 0,
             })),
             decode_cancel: Arc::new(Mutex::new(None)),
+            standby_cancel: Arc::new(Mutex::new(None)),
+            standby_track_uri: Arc::new(Mutex::new(None)),
+            last_handoff_seq: Arc::new(AtomicU64::new(0)),
             consecutive_errors: Arc::new(AtomicU64::new(0)),
             active_decoded_frames: Arc::new(AtomicU64::new(0)),
             active_duration_ms: Arc::new(AtomicU64::new(0)),
@@ -324,6 +330,7 @@ impl PlaybackEngine {
                     st.snapshot.shuffle = enabled;
                     st.snapshot.queue_index = st.queue.current_index;
                 }
+                self.cancel_standby();
                 self.persist_queue();
                 self.emit_queue();
                 self.emit_state();
@@ -334,6 +341,7 @@ impl PlaybackEngine {
                     st.queue.repeat_mode = mode;
                     st.snapshot.repeat_mode = mode;
                 }
+                self.cancel_standby();
                 self.persist_queue();
                 self.emit_state();
             }
@@ -368,6 +376,7 @@ impl PlaybackEngine {
                     st.queue.enqueue_next(track_uri);
                     st.snapshot.queue_len = st.queue.entries.len();
                 }
+                self.cancel_standby();
                 self.persist_queue();
                 self.emit_queue();
             }
@@ -396,6 +405,7 @@ impl PlaybackEngine {
                     st.queue.reorder(from_index, to_index);
                     st.snapshot.queue_index = st.queue.current_index;
                 }
+                self.cancel_standby();
                 self.persist_queue();
                 self.emit_queue();
             }
@@ -421,6 +431,7 @@ impl PlaybackEngine {
                     st.queue.clear_up_next();
                     st.snapshot.queue_len = st.queue.entries.len();
                 }
+                self.cancel_standby();
                 self.persist_queue();
                 self.emit_queue();
             }
@@ -455,8 +466,146 @@ impl PlaybackEngine {
 
     fn cancel_current_decode(&self) {
         if let Some(flag) = self.decode_cancel.lock().unwrap().take() {
-            flag.store(true, Ordering::Relaxed);
+            flag.store(true, Ordering::Release);
         }
+        self.cancel_standby();
+    }
+
+    fn cancel_standby(&self) {
+        if let Some(flag) = self.standby_cancel.lock().unwrap().take() {
+            flag.store(true, Ordering::Release);
+        }
+        *self.standby_track_uri.lock().unwrap() = None;
+        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+            sink.send_cmd(RtDspCmd::FlushStandbyDeck);
+        }
+    }
+
+    fn maybe_preload_standby(self: &Arc<Self>, sink: &Arc<AudioSink>, pos_ms: u64, dur_ms: u64) {
+        if dur_ms == 0 || pos_ms >= dur_ms {
+            return;
+        }
+        let (crossfade_secs, next_uri, prefer_opus, budget_bytes, replaygain_on) = {
+            let st = self.state.lock().unwrap();
+            let next = st.queue.lookahead(1).into_iter().next();
+            (
+                st.snapshot.crossfade_secs,
+                next,
+                st.settings.prefer_opus,
+                st.settings.cache_budget_mb * 1024 * 1024,
+                st.settings.replaygain_enabled,
+            )
+        };
+        let remaining_ms = dur_ms.saturating_sub(pos_ms);
+        let xfade_ms = (crossfade_secs * 1000.0) as u64;
+        let trigger_ms = (xfade_ms + 12_000).max(15_000);
+        if remaining_ms > trigger_ms {
+            return;
+        }
+
+        // Trigger equal-power crossfade once inside crossfade window with standby armed
+        if xfade_ms > 0
+            && remaining_ms <= xfade_ms
+            && self.standby_track_uri.lock().unwrap().is_some()
+        {
+            sink.send_cmd(RtDspCmd::StartCrossfadeToOther);
+            return;
+        }
+
+        let Some(target_uri) = next_uri else {
+            return;
+        };
+        {
+            let cur_sb = self.standby_track_uri.lock().unwrap();
+            if cur_sb.as_deref() == Some(target_uri.as_str()) {
+                return;
+            }
+        }
+
+        // Arm standby deck (1 - active_deck)
+        let active_idx = sink.telemetry.active_deck.load(Ordering::Acquire) as usize;
+        let standby_idx = 1 - active_idx;
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.standby_cancel.lock().unwrap() = Some(cancel.clone());
+        *self.standby_track_uri.lock().unwrap() = Some(target_uri.clone());
+
+        let engine = self.clone();
+        let sink_c = sink.clone();
+        self.rt.spawn(async move {
+            let Some(track) = engine.db.read(|c| tracks_repo::get_track(c, &target_uri)).ok().flatten() else {
+                return;
+            };
+            let cached = engine.cache.lookup_audio_file(&track.uri).ok().flatten();
+            let remote_resolved = if cached.is_none() {
+                let Ok(m) = engine.matcher.resolve_or_match(&track).await else { return };
+                engine.ytm.resolve_stream(&m.ytm_video_id, prefer_opus).await.ok()
+            } else {
+                None
+            };
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let deck_tx_arc = sink_c.deck_producer(standby_idx);
+            let output_rate = sink_c.sample_rate;
+            let cache_c = engine.cache.clone();
+            let ytm_c = engine.ytm.clone();
+            let http_c = engine.http.clone();
+            let rt_c = engine.rt.clone();
+            let sink_d = sink_c.clone();
+            let dur_dummy = Arc::new(AtomicU64::new(track.duration_ms));
+            let dec_dummy = Arc::new(AtomicU64::new(0));
+
+            std::thread::spawn(move || {
+                let Ok(mut pcm_tx) = deck_tx_arc.lock() else { return };
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                if standby_idx == 0 {
+                    sink_d.telemetry.deck_a_eof.store(false, Ordering::Release);
+                    sink_d.telemetry.deck_a_finished.store(false, Ordering::Release);
+                } else {
+                    sink_d.telemetry.deck_b_eof.store(false, Ordering::Release);
+                    sink_d.telemetry.deck_b_finished.store(false, Ordering::Release);
+                }
+                let (src, hint_ext, gain_linear): (Box<dyn symphonia_core::io::MediaSource>, Option<String>, f32) =
+                    if let Some((path, mime)) = cached {
+                        let Ok(f) = std::fs::File::open(&path) else { return };
+                        let ext = if mime.contains("webm") { "webm" } else { "m4a" };
+                        let rg = if replaygain_on { track.replaygain_db.unwrap_or(0.0).clamp(-12.0, 6.0) } else { 0.0 };
+                        (Box::new(f), Some(ext.into()), db_to_linear(rg))
+                    } else if let Some(resolved) = remote_resolved {
+                        let ext = if resolved.mime_type.contains("webm") || resolved.mime_type.contains("opus") { "webm" } else { "m4a" };
+                        let rg = if replaygain_on {
+                            resolved.loudness_db.map(|l| (-14.0 - l).clamp(-12.0, 6.0)).or(track.replaygain_db).unwrap_or(0.0)
+                        } else {
+                            0.0
+                        };
+                        let Ok((s, _)) = HttpRangeMediaSource::open_remote(
+                            track.uri.clone(), resolved, prefer_opus, budget_bytes, false,
+                            cache_c, ytm_c, http_c, rt_c, cancel.clone(),
+                        ) else { return };
+                        (Box::new(s), Some(ext.into()), db_to_linear(rg))
+                    } else {
+                        return;
+                    };
+                let _ = run_decode_loop(
+                    src,
+                    DecodeParams { hint_ext, output_rate, start_position_ms: 0, gain_linear },
+                    &mut pcm_tx,
+                    cancel.clone(),
+                    dec_dummy,
+                    dur_dummy,
+                    |_| {},
+                );
+                if !cancel.load(Ordering::Acquire) {
+                    if standby_idx == 0 {
+                        sink_d.telemetry.deck_a_eof.store(true, Ordering::Release);
+                    } else {
+                        sink_d.telemetry.deck_b_eof.store(true, Ordering::Release);
+                    }
+                }
+            });
+        });
     }
 
     fn ensure_sink(&self) -> Result<Arc<AudioSink>, CoreError> {
@@ -796,7 +945,40 @@ impl PlaybackEngine {
                     .media_controls
                     .set_playback(PlaybackStatus::Playing, pos_ms, dur_ms);
 
-                // Auto-advance cleanly on track end (supports both Deck A & Deck B)
+                // Check if DualDeckMixer already completed a sample-accurate gapless/crossfade handoff!
+                let cur_seq = sink.telemetry.handoff_seq.load(Ordering::Acquire);
+                let prev_seq = engine.last_handoff_seq.load(Ordering::Acquire);
+                if cur_seq > prev_seq {
+                    engine.last_handoff_seq.store(cur_seq, Ordering::Release);
+                    let _ = sink.telemetry.deck_a_finished.swap(false, Ordering::AcqRel);
+                    let _ = sink.telemetry.deck_b_finished.swap(false, Ordering::AcqRel);
+                    let next_track = {
+                        let mut st = engine.state.lock().unwrap();
+                        let next_uri = st.queue.advance();
+                        st.snapshot.queue_index = st.queue.current_index;
+                        st.position_offset_ms = 0;
+                        next_uri.and_then(|u| engine.db.read(|c| tracks_repo::get_track(c, &u)).ok().flatten())
+                    };
+                    *engine.standby_track_uri.lock().unwrap() = None;
+                    if let Some(nt) = next_track {
+                        engine.active_duration_ms.store(nt.duration_ms, Ordering::Relaxed);
+                        engine.media_controls.set_metadata(&nt, None);
+                        {
+                            let mut st = engine.state.lock().unwrap();
+                            st.snapshot.current_track = Some(nt);
+                            st.snapshot.position_ms = 0;
+                        }
+                        engine.persist_queue();
+                        engine.emit_queue();
+                        engine.emit_state();
+                    }
+                    continue;
+                }
+
+                // Trigger standby pre-decode / equal-power crossfade as Track N nears its end
+                engine.maybe_preload_standby(&sink, pos_ms, dur_ms);
+
+                // Fallback advance if standby wasn't armed when Track N ended
                 let finished = sink.telemetry.deck_a_finished.swap(false, Ordering::AcqRel)
                     || sink.telemetry.deck_b_finished.swap(false, Ordering::AcqRel);
                 if finished {

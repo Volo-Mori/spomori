@@ -124,6 +124,10 @@ pub fn run() {
             commands::get_cache_stats,
             commands::clear_ephemeral_cache,
             commands::set_track_audio_pin,
+            commands::rename_playlist,
+            commands::download_track,
+            commands::download_playlist,
+            commands::start_radio,
         ])
         .run(tauri::generate_context!())
         .expect("error running Spomori");

@@ -18,6 +18,7 @@ use reqwest::Client;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
+use cache::downloader::DownloadManager;
 use cache::UnifiedCacheManager;
 use db::{playlists_repo, state_repo, tracks_repo, Database};
 use domain::{
@@ -37,6 +38,7 @@ use ytm::YtmAudioResolver;
 pub struct SpomoriRuntime {
     pub db: Database,
     pub cache: UnifiedCacheManager,
+    pub downloader: Arc<DownloadManager>,
     pub http: Client,
     pub spotify: Arc<SpotifyCatalogClient>,
     pub ytm: Arc<YtmAudioResolver>,
@@ -75,6 +77,15 @@ impl SpomoriRuntime {
         let matcher = Arc::new(SmartMatcher::new(db.clone(), ytm.clone()));
         let lyrics = Arc::new(LyricsService::new(http.clone(), db.clone()));
         let (events, _) = broadcast::channel(256);
+        let downloader = Arc::new(DownloadManager::new(
+            db.clone(),
+            cache.clone(),
+            matcher.clone(),
+            ytm.clone(),
+            http.clone(),
+            rt.clone(),
+            events.clone(),
+        ));
 
         let engine = PlaybackEngine::new(
             db.clone(),
@@ -91,6 +102,7 @@ impl SpomoriRuntime {
         Ok(Arc::new(Self {
             db,
             cache,
+            downloader,
             http,
             spotify,
             ytm,
@@ -280,6 +292,75 @@ impl SpomoriRuntime {
     pub fn cache_stats(&self) -> Result<CacheStats, CoreError> {
         let s = self.get_settings()?;
         self.cache.stats(s.cache_budget_mb * 1024 * 1024)
+    }
+
+    pub async fn download_track(&self, track_uri: &str) -> Result<bool, CoreError> {
+        let s = self.get_settings()?;
+        self.downloader
+            .download_track(track_uri, s.prefer_opus, s.cache_budget_mb * 1024 * 1024)
+            .await
+    }
+
+    pub fn download_playlist(&self, playlist_uri: &str) -> Result<u32, CoreError> {
+        let s = self.get_settings()?;
+        let uris = self
+            .db
+            .read(|c| playlists_repo::get_playlist_track_uris(c, playlist_uri))?;
+        let count = uris.len() as u32;
+        self.downloader.spawn_playlist_download(
+            playlist_uri.to_string(),
+            uris,
+            s.prefer_opus,
+            s.cache_budget_mb * 1024 * 1024,
+        );
+        Ok(count)
+    }
+
+    pub async fn start_radio(
+        &self,
+        seed_track_uri: &str,
+        play_immediately: bool,
+    ) -> Result<u32, CoreError> {
+        let seed = self
+            .db
+            .read(|c| tracks_repo::get_track(c, seed_track_uri))?
+            .ok_or_else(|| CoreError::NotFound(seed_track_uri.to_string()))?;
+        let matched = self.matcher.resolve_or_match(&seed).await?;
+        let radio_tracks = self
+            .ytm
+            .fetch_radio_tracks(&matched.ytm_video_id, 20)
+            .await?;
+        let mut uris = Vec::with_capacity(radio_tracks.len());
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(seed.uri.clone());
+        for t in &radio_tracks {
+            if seen.insert(t.uri.clone()) {
+                uris.push(t.uri.clone());
+            }
+        }
+        if !radio_tracks.is_empty() {
+            let batch = radio_tracks.clone();
+            let _ = self
+                .db
+                .write(|c| tracks_repo::upsert_tracks_batch(c, &batch, false));
+        }
+        let added = uris.len() as u32;
+        if play_immediately && !uris.is_empty() {
+            let mut full = vec![seed.uri];
+            full.extend(uris);
+            let _ = self.engine.dispatch(domain::PlayerCommand::PlayContext {
+                context_uri: format!("radio:{seed_track_uri}"),
+                track_uris: full,
+                start_index: 0,
+            });
+        } else {
+            for u in uris {
+                let _ = self
+                    .engine
+                    .dispatch(domain::PlayerCommand::EnqueueEnd { track_uri: u });
+            }
+        }
+        Ok(added)
     }
 
     pub fn clear_ephemeral_cache(&self) -> Result<CacheStats, CoreError> {

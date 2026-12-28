@@ -96,4 +96,12 @@ export const api = {
   clearEphemeralCache: () => invoke<CacheStats>("clear_ephemeral_cache"),
   setTrackAudioPin: (trackUri: string, pinned: boolean) =>
     invoke<boolean>("set_track_audio_pin", { trackUri, pinned }),
+  renamePlaylist: (uri: string, name: string) =>
+    invoke<void>("rename_playlist", { uri, name }),
+  downloadTrack: (trackUri: string) =>
+    invoke<boolean>("download_track", { trackUri }),
+  downloadPlaylist: (playlistUri: string) =>
+    invoke<number>("download_playlist", { playlistUri }),
+  startRadio: (trackUri: string, playImmediately = true) =>
+    invoke<number>("start_radio", { trackUri, playImmediately }),
 };

@@ -175,11 +175,10 @@
 
       <!-- Playlists -->
       {#each library.playlists as pl (pl.uri)}
-        {@const active = route.view === "playlist" && route.uri === pl.uri}
         <button
           onclick={() => navigate({ view: "playlist", uri: pl.uri })}
           class="flex items-center gap-3 p-2 rounded-md text-left transition-colors cursor-pointer
-            {active ? 'bg-[#282828] text-white' : 'hover:bg-[#1f1f1f] text-[#eaeaea]'}"
+            {route.view === 'playlist' && route.uri === pl.uri ? 'bg-[#282828] text-white' : 'hover:bg-[#1f1f1f] text-[#eaeaea]'}"
           title={pl.name}
         >
           <CachedImage src={pl.artworkUrl} alt={pl.name} className="w-10 h-10" />

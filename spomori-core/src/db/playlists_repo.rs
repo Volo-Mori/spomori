@@ -181,6 +181,18 @@ pub fn delete_playlist(conn: &Connection, uri: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+pub fn rename_playlist(conn: &Connection, uri: &str, new_name: &str) -> Result<(), CoreError> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput("Playlist name cannot be empty".into()));
+    }
+    conn.execute(
+        "UPDATE playlists SET name = ?1, updated_at = ?2 WHERE uri = ?3",
+        params![trimmed, now_ms(), uri],
+    )?;
+    Ok(())
+}
+
 pub fn get_playlist_track_uris(conn: &Connection, uri: &str) -> Result<Vec<String>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT track_uri FROM playlist_items WHERE playlist_uri = ?1 ORDER BY position ASC",

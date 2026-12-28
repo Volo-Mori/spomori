@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Play, RefreshCw, Trash2 } from "lucide-svelte";
+  import { Download, Pencil, Play, RefreshCw, Trash2 } from "lucide-svelte";
   import { api } from "../ipc";
   import { refreshLibrary } from "../stores/library.svelte";
   import { sendCmd } from "../stores/player.svelte";
@@ -13,6 +13,8 @@
 
   let summary = $state<PlaylistSummary | null>(null);
   let refreshKey = $state(0);
+  let editingName = $state(false);
+  let draftName = $state("");
 
   let scope = $derived<TrackScope>(fixedScope ?? { kind: "playlist", uri: uri ?? "" });
   let contextUri = $derived(uri ?? fixedScope?.kind ?? "library");
@@ -23,6 +25,7 @@
     if (!uri || fixedScope) return;
     try {
       summary = await api.getPlaylistDetail(uri, force);
+      draftName = summary.name;
       refreshKey += 1;
     } catch (e: any) {
       pushToast(e?.message ?? "Failed to load playlist", "error");
@@ -32,6 +35,7 @@
   $effect(() => {
     uri;
     fixedScope;
+    editingName = false;
     load(false);
   });
 
@@ -61,6 +65,33 @@
     }
   }
 
+  async function saveRename() {
+    if (!uri || !draftName.trim()) {
+      editingName = false;
+      return;
+    }
+    try {
+      await api.renamePlaylist(uri, draftName.trim());
+      if (summary) summary = { ...summary, name: draftName.trim() };
+      await refreshLibrary();
+      pushToast(`Renamed to "${draftName.trim()}"`);
+    } catch (e: any) {
+      pushToast(e?.message ?? "Rename failed", "error");
+    } finally {
+      editingName = false;
+    }
+  }
+
+  async function downloadAll() {
+    if (!uri) return;
+    try {
+      const count = await api.downloadPlaylist(uri);
+      pushToast(`Queued ${count} tracks for offline caching`);
+    } catch (e: any) {
+      pushToast(e?.message ?? "Download failed", "error");
+    }
+  }
+
   async function delPlaylist() {
     if (!uri) return;
     await api.deletePlaylist(uri);
@@ -80,7 +111,19 @@
       <div class="text-xs font-semibold uppercase tracking-wider text-white/80">
         {fixedScope ? "Library" : "Playlist"}
       </div>
-      <h1 class="text-4xl font-extrabold text-white tracking-tight truncate">{headerTitle}</h1>
+      {#if editingName}
+        <input
+          bind:value={draftName}
+          onblur={saveRename}
+          onkeydown={(e) => {
+            if (e.key === "Enter") saveRename();
+            if (e.key === "Escape") editingName = false;
+          }}
+          class="text-3xl font-extrabold text-white bg-white/10 rounded px-2 py-0.5 outline-none w-full max-w-lg"
+        />
+      {:else}
+        <h1 class="text-4xl font-extrabold text-white tracking-tight truncate">{headerTitle}</h1>
+      {/if}
       {#if summary?.description}
         <p class="text-sm text-[#c4c4c4] line-clamp-2">{summary.description}</p>
       {/if}
@@ -92,6 +135,15 @@
         >
           <Play class="w-5 h-5 fill-black text-black ml-0.5" />
         </button>
+        {#if uri && !fixedScope}
+          <button
+            onclick={downloadAll}
+            class="p-2 rounded-full text-[#b3b3b3] hover:text-[#1db954] hover:bg-white/10 cursor-pointer"
+            title="Download playlist offline"
+          >
+            <Download class="w-4 h-4" />
+          </button>
+        {/if}
         {#if uri && summary?.source === "spotify"}
           <button
             onclick={() => load(true)}
@@ -101,7 +153,17 @@
             <RefreshCw class="w-4 h-4" />
           </button>
         {/if}
-        {#if uri && summary?.source !== "spotify"}
+        {#if uri && summary?.source !== "spotify" && !fixedScope}
+          <button
+            onclick={() => {
+              draftName = summary?.name ?? "";
+              editingName = true;
+            }}
+            class="p-2 rounded-full text-[#b3b3b3] hover:text-white hover:bg-white/10 cursor-pointer"
+            title="Rename playlist"
+          >
+            <Pencil class="w-4 h-4" />
+          </button>
           <button
             onclick={delPlaylist}
             class="p-2 rounded-full text-[#b3b3b3] hover:text-red-400 hover:bg-white/10 cursor-pointer"

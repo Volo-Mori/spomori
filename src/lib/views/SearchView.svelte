@@ -86,7 +86,6 @@
         <h2 class="text-xl font-bold text-white mb-3">Songs</h2>
         <div class="space-y-0.5">
           {#each tab === "all" ? results.tracks.slice(0, 6) : results.tracks as t, idx (t.uri)}
-            {@const liked = library.likedUris.has(t.uri)}
             <div
               role="row"
               tabindex="0"
@@ -113,7 +112,7 @@
                 <div class="text-xs text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
               </div>
               <button onclick={() => toggleLike(t.uri)} class="p-1.5 text-[#b3b3b3] hover:text-white cursor-pointer">
-                <Heart class="w-4 h-4 {liked ? 'text-[#1db954] fill-[#1db954]' : ''}" />
+                <Heart class="w-4 h-4 {library.likedUris.has(t.uri) ? 'text-[#1db954] fill-[#1db954]' : ''}" />
               </button>
               <button
                 onclick={() => (ui.fixMatchTrack = t)}

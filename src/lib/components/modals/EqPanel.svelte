@@ -14,6 +14,8 @@
     { id: "lateNight", label: "Late Night" },
   ];
 
+  const BAND_HZ = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
   let eq = $derived(player.snapshot.eq);
   let preampDb = $derived(
     eq.enabled
@@ -22,6 +24,31 @@
         : eq.manualPreampDb
       : 0
   );
+
+  // Pure 48-point log-spaced SVG frequency-response curve (20Hz..20kHz, zero deps)
+  let curvePath = $derived.by(() => {
+    const W = 500;
+    const H = 80;
+    const pts: string[] = [];
+    for (let i = 0; i < 48; i++) {
+      const t = i / 47;
+      const f = 20 * Math.pow(1000, t);
+      const lf = Math.log2(f);
+      let gain = 0;
+      if (eq.enabled) {
+        for (let b = 0; b < 10; b++) {
+          const dist = Math.abs(lf - Math.log2(BAND_HZ[b]));
+          gain += (eq.bandsDb[b] ?? 0) * Math.exp(-(dist * dist) * 1.15);
+        }
+        gain += preampDb * 0.15;
+      }
+      const clamped = Math.max(-14, Math.min(14, gain));
+      const x = t * W;
+      const y = H / 2 - (clamped / 14) * (H / 2 - 6);
+      pts.push(`${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    return pts.join(" ");
+  });
 
   function onBandChange(idx: number, val: number) {
     const nextBands = [...eq.bandsDb];
@@ -82,7 +109,22 @@
         {/each}
       </div>
 
-      <div class="grid grid-cols-10 gap-2 pt-2">
+      <!-- Inline SVG Frequency Response Curve -->
+      <div class="rounded-lg bg-[#111111] border border-white/[0.06] px-2 py-1.5">
+        <svg viewBox="0 0 500 80" class="w-full h-16 overflow-visible">
+          <line x1="0" y1="40" x2="500" y2="40" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 4" />
+          <path
+            d={curvePath}
+            fill="none"
+            stroke={eq.enabled ? "#1db954" : "rgba(255,255,255,0.3)"}
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </div>
+
+      <div class="grid grid-cols-10 gap-2">
         {#each EQ_FREQUENCIES as label, i}
           <div class="flex flex-col items-center gap-2">
             <span class="text-[10px] font-mono text-[#a7a7a7]">

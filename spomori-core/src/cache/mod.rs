@@ -1,4 +1,5 @@
 pub mod color;
+pub mod downloader;
 
 use std::path::{Path, PathBuf};
 

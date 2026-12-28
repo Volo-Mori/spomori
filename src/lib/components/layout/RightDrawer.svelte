@@ -127,8 +127,6 @@
       </div>
       <div class="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
         {#each player.queue.entries as entry, idx (entry.uid)}
-          {@const tr = player.queue.tracks[entry.trackUri]}
-          {@const isCur = idx === player.queue.currentIndex}
           <div
             role="listitem"
             draggable="true"
@@ -144,20 +142,26 @@
             }}
             class="group flex items-center gap-2 p-1.5 rounded-md transition-colors
               {dragOver === idx ? 'border-t-2 border-[#1db954]' : ''}
-              {isCur ? 'bg-[#242424]' : 'hover:bg-[#1f1f1f]'}"
+              {idx === player.queue.currentIndex ? 'bg-[#242424]' : 'hover:bg-[#1f1f1f]'}"
           >
             <GripVertical class="w-3.5 h-3.5 text-[#5c5c5c] cursor-grab shrink-0" />
-            <CachedImage src={tr?.artworkUrl ?? null} alt={tr?.title ?? ""} className="w-9 h-9" />
+            <CachedImage
+              src={player.queue.tracks[entry.trackUri]?.artworkUrl ?? null}
+              alt={player.queue.tracks[entry.trackUri]?.title ?? ""}
+              className="w-9 h-9"
+            />
             <button
               onclick={() => sendCmd({ type: "jumpToQueueIndex", index: idx })}
               class="min-w-0 flex-1 text-left cursor-pointer"
             >
-              <div class="text-xs font-semibold truncate {isCur ? 'text-[#1db954]' : 'text-white'}">
-                {tr?.title ?? entry.trackUri}
+              <div class="text-xs font-semibold truncate {idx === player.queue.currentIndex ? 'text-[#1db954]' : 'text-white'}">
+                {player.queue.tracks[entry.trackUri]?.title ?? entry.trackUri}
               </div>
-              <div class="text-[11px] text-[#a7a7a7] truncate">{tr?.artistsDisplay ?? ""}</div>
+              <div class="text-[11px] text-[#a7a7a7] truncate">
+                {player.queue.tracks[entry.trackUri]?.artistsDisplay ?? ""}
+              </div>
             </button>
-            {#if !isCur}
+            {#if idx !== player.queue.currentIndex}
               <button
                 onclick={() => sendCmd({ type: "removeQueueItem", uid: entry.uid })}
                 class="opacity-0 group-hover:opacity-100 p-1 text-[#727272] hover:text-white cursor-pointer"

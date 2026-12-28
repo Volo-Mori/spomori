@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Clock, Heart, ListPlus, Pin, Play, Search, Wand2 } from "lucide-svelte";
+  import { ArrowDown, ArrowUp, Clock, Download, Heart, ListPlus, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -138,7 +138,7 @@
   </div>
 
   <!-- Column Header -->
-  <div class="grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_116px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
+  <div class="grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_168px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
     <button onclick={() => toggleSort("position")} class="text-center hover:text-white cursor-pointer">#</button>
     <button onclick={() => toggleSort("title")} class="flex items-center gap-1 text-left hover:text-white cursor-pointer">
       Title
@@ -171,25 +171,22 @@
           style="transform: translateY({windowOffset * ROW_H}px);"
         >
           {#each rows as t, idx (t.uri + ":" + (windowOffset + idx))}
-            {@const globalIdx = windowOffset + idx}
-            {@const isCurrent = player.snapshot.currentTrack?.uri === t.uri}
-            {@const liked = library.likedUris.has(t.uri)}
             <div
               role="row"
               tabindex="0"
-              ondblclick={() => playFromRow(globalIdx, t)}
+              ondblclick={() => playFromRow(windowOffset + idx, t)}
               onkeydown={(e) => {
-                if (e.key === "Enter") playFromRow(globalIdx, t);
+                if (e.key === "Enter") playFromRow(windowOffset + idx, t);
               }}
-              class="group grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_116px_64px] items-center gap-3 px-3 rounded-md hover:bg-white/[0.08] transition-colors"
+              class="group grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_168px_64px] items-center gap-3 px-3 rounded-md hover:bg-white/[0.08] transition-colors"
               style="height: {ROW_H}px;"
             >
               <button
-                onclick={() => playFromRow(globalIdx, t)}
+                onclick={() => playFromRow(windowOffset + idx, t)}
                 class="flex items-center justify-center text-sm text-[#a7a7a7] cursor-pointer"
               >
-                <span class="group-hover:hidden {isCurrent ? 'text-[#1db954] font-semibold' : ''}">
-                  {globalIdx + 1}
+                <span class="group-hover:hidden {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954] font-semibold' : ''}">
+                  {windowOffset + idx + 1}
                 </span>
                 <Play class="w-4 h-4 fill-white text-white hidden group-hover:block" />
               </button>
@@ -197,7 +194,7 @@
               <div class="flex items-center gap-3 min-w-0">
                 <CachedImage src={t.artworkUrl} alt={t.title} className="w-10 h-10" />
                 <div class="min-w-0">
-                  <div class="text-sm font-medium truncate flex items-center gap-1.5 {isCurrent ? 'text-[#1db954]' : 'text-white'}">
+                  <div class="text-sm font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
                     <span class="truncate">{t.title}</span>
                     {#if t.explicit}
                       <span class="text-[9px] font-bold px-1 rounded bg-white/20 text-black leading-tight shrink-0">E</span>
@@ -212,13 +209,13 @@
 
               <div class="text-xs text-[#a7a7a7] truncate">{t.albumName}</div>
 
-              <div class="flex items-center justify-end gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+              <div class="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
                   onclick={() => toggleLike(t.uri)}
                   class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer"
-                  title={liked ? "Unlike" : "Like"}
+                  title={library.likedUris.has(t.uri) ? "Unlike" : "Like"}
                 >
-                  <Heart class="w-4 h-4 {liked ? 'text-[#1db954] fill-[#1db954]' : ''}" />
+                  <Heart class="w-4 h-4 {library.likedUris.has(t.uri) ? 'text-[#1db954] fill-[#1db954]' : ''}" />
                 </button>
                 <button
                   onclick={() => {
@@ -229,6 +226,35 @@
                   title="Play next"
                 >
                   <ListPlus class="w-4 h-4" />
+                </button>
+                <button
+                  onclick={async () => {
+                    try {
+                      const n = await api.startRadio(t.uri, true);
+                      pushToast(`Started radio (${n} tracks queued)`);
+                    } catch (e: any) {
+                      pushToast(e?.message ?? "Radio failed", "error");
+                    }
+                  }}
+                  class="p-1 text-[#b3b3b3] hover:text-[#1db954] cursor-pointer"
+                  title="Start Radio / Up Next"
+                >
+                  <Radio class="w-4 h-4" />
+                </button>
+                <button
+                  onclick={async () => {
+                    try {
+                      await api.downloadTrack(t.uri);
+                      pushToast(`Pinned "${t.title}" offline`);
+                      fetchWindow(windowOffset);
+                    } catch (e: any) {
+                      pushToast(e?.message ?? "Download failed", "error");
+                    }
+                  }}
+                  class="p-1 {t.isPinnedAudio ? 'text-[#1db954]' : 'text-[#b3b3b3] hover:text-[#1db954]'} cursor-pointer"
+                  title={t.isPinnedAudio ? "Downloaded offline" : "Download offline"}
+                >
+                  <Download class="w-4 h-4" />
                 </button>
                 <button
                   onclick={() => (ui.fixMatchTrack = t)}

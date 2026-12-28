@@ -164,6 +164,59 @@ impl RustyPipeClient {
         })
     }
 
+    pub async fn fetch_radio_tracks(&self, video_id: &str, limit: usize) -> Result<Vec<Track>, CoreError> {
+        let rp = self.client().await?;
+        let radio = rp
+            .query()
+            .music_radio_track(video_id)
+            .await
+            .map_err(|e| CoreError::Network(format!("rustypipe music_radio_track: {e}")))?;
+
+        let tracks = radio
+            .items
+            .into_iter()
+            .take(limit)
+            .map(|item| {
+                let artists: Vec<ArtistRef> = item
+                    .artists
+                    .iter()
+                    .map(|a| ArtistRef {
+                        uri: format!("ytm:artist:{}", a.id.clone().unwrap_or_default()),
+                        name: a.name.clone(),
+                    })
+                    .collect();
+                let artists_display = artists
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Track {
+                    uri: format!("ytm:track:{}", item.id),
+                    source: "ytm".into(),
+                    source_id: item.id,
+                    title: item.name,
+                    artists,
+                    artists_display,
+                    album_uri: item.album.as_ref().map(|a| format!("ytm:album:{}", a.id)),
+                    album_name: item.album.map(|a| a.name).unwrap_or_default(),
+                    track_number: None,
+                    disc_number: None,
+                    duration_ms: item.duration.unwrap_or(0) as u64 * 1000,
+                    isrc: None,
+                    explicit: false,
+                    artwork_url: item.cover.last().map(|t| t.url.clone()),
+                    accent_hex: None,
+                    loudness_lufs: None,
+                    replaygain_db: None,
+                    is_liked: false,
+                    is_pinned_audio: false,
+                    matched_video_id: None,
+                }
+            })
+            .collect();
+        Ok(tracks)
+    }
+
     pub async fn resolve_stream(
         &self,
         video_id: &str,

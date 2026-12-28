@@ -1,0 +1,436 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use spomori_core::db::{playlists_repo, tracks_repo};
+use spomori_core::domain::*;
+use spomori_core::importer;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::state::{open_ephemeral_spotify_login, AppState, IpcError};
+
+// --- Auth ---
+
+#[tauri::command]
+pub async fn login_spotify_ephemeral(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AuthStatus, IpcError> {
+    open_ephemeral_spotify_login(app, state.runtime.clone()).await
+}
+
+#[tauri::command]
+pub async fn login_spotify_manual(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sp_dc: String,
+) -> Result<AuthStatus, IpcError> {
+    state.runtime.spotify.auth.set_sp_dc(&sp_dc).await?;
+    let full = state.runtime.auth_status().await;
+    let _ = app.emit("spomori://auth-state", &full);
+    Ok(full)
+}
+
+#[tauri::command]
+pub async fn logout_spotify(app: AppHandle, state: State<'_, AppState>) -> Result<(), IpcError> {
+    state.runtime.spotify.auth.logout().await?;
+    let empty = AuthStatus::default();
+    let _ = app.emit("spomori://auth-state", &empty);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, IpcError> {
+    Ok(state.runtime.auth_status().await)
+}
+
+// --- Catalog ---
+
+#[tauri::command]
+pub async fn get_home_shelves(state: State<'_, AppState>) -> Result<Vec<HomeShelf>, IpcError> {
+    Ok(state.runtime.get_home_shelves().await?)
+}
+
+#[tauri::command]
+pub async fn search_catalog(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<u32>,
+) -> Result<SearchResults, IpcError> {
+    Ok(state
+        .runtime
+        .search_catalog(&query, limit.unwrap_or(20))
+        .await?)
+}
+
+#[tauri::command]
+pub async fn get_playlist_detail(
+    state: State<'_, AppState>,
+    uri: String,
+    force_refresh: bool,
+) -> Result<PlaylistSummary, IpcError> {
+    Ok(state
+        .runtime
+        .get_playlist_detail(&uri, force_refresh)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn get_album_detail(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<AlbumDetail, IpcError> {
+    Ok(state.runtime.get_album_detail(&uri).await?)
+}
+
+#[tauri::command]
+pub async fn get_artist_detail(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<ArtistDetail, IpcError> {
+    Ok(state.runtime.get_artist_detail(&uri).await?)
+}
+
+#[tauri::command]
+pub async fn sync_spotify_library(
+    state: State<'_, AppState>,
+) -> Result<LibrarySyncStats, IpcError> {
+    Ok(state.runtime.sync_spotify_library().await?)
+}
+
+// --- Library ---
+
+#[tauri::command]
+pub fn query_tracks_window(
+    state: State<'_, AppState>,
+    query: TrackWindowQuery,
+) -> Result<TrackWindowPage, IpcError> {
+    Ok(state.runtime.query_tracks_window(&query)?)
+}
+
+#[tauri::command]
+pub fn list_playlists(state: State<'_, AppState>) -> Result<Vec<PlaylistSummary>, IpcError> {
+    Ok(state.runtime.list_playlists()?)
+}
+
+#[tauri::command]
+pub fn create_local_playlist(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+) -> Result<PlaylistSummary, IpcError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError {
+            code: "invalid_input".into(),
+            message: "Playlist name cannot be empty".into(),
+        });
+    }
+    let pl = PlaylistSummary {
+        uri: format!("spomori:playlist:{}", uuid::Uuid::new_v4().simple()),
+        source: "local".into(),
+        name: trimmed.to_string(),
+        description: description.unwrap_or_default(),
+        owner_name: "You".into(),
+        artwork_url: None,
+        accent_hex: None,
+        track_count: 0,
+        is_pinned: false,
+    };
+    state
+        .runtime
+        .db
+        .write(|c| playlists_repo::upsert_playlist(c, &pl, None))?;
+    Ok(pl)
+}
+
+#[tauri::command]
+pub fn delete_playlist(state: State<'_, AppState>, uri: String) -> Result<(), IpcError> {
+    state
+        .runtime
+        .db
+        .write(|c| playlists_repo::delete_playlist(c, &uri))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_tracks_to_playlist(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+    track_uris: Vec<String>,
+) -> Result<u32, IpcError> {
+    let added = state
+        .runtime
+        .db
+        .write(|c| playlists_repo::append_playlist_items(c, &playlist_uri, &track_uris))?;
+    Ok(added)
+}
+
+#[tauri::command]
+pub fn remove_playlist_item(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+    position: u32,
+) -> Result<(), IpcError> {
+    state
+        .runtime
+        .db
+        .write(|c| playlists_repo::remove_playlist_item(c, &playlist_uri, position))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_like_track(
+    state: State<'_, AppState>,
+    track_uri: String,
+) -> Result<bool, IpcError> {
+    Ok(state
+        .runtime
+        .db
+        .write(|c| tracks_repo::toggle_like(c, &track_uri))?)
+}
+
+#[tauri::command]
+pub fn get_liked_track_uris(state: State<'_, AppState>) -> Result<Vec<String>, IpcError> {
+    Ok(state.runtime.db.read(tracks_repo::get_liked_uris)?)
+}
+
+#[tauri::command]
+pub fn list_saved_albums(state: State<'_, AppState>) -> Result<Vec<SavedAlbum>, IpcError> {
+    Ok(state.runtime.list_saved_albums()?)
+}
+
+#[tauri::command]
+pub fn list_followed_artists(state: State<'_, AppState>) -> Result<Vec<FollowedArtist>, IpcError> {
+    Ok(state.runtime.list_followed_artists()?)
+}
+
+#[tauri::command]
+pub fn get_playlist_track_uris(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<Vec<String>, IpcError> {
+    Ok(state
+        .runtime
+        .db
+        .read(|c| playlists_repo::get_playlist_track_uris(c, &uri))?)
+}
+
+// --- Playback ---
+
+#[tauri::command]
+pub fn dispatch_player_command(
+    state: State<'_, AppState>,
+    cmd: PlayerCommand,
+) -> Result<(), IpcError> {
+    Ok(state.runtime.engine.dispatch(cmd)?)
+}
+
+#[tauri::command]
+pub fn get_playback_snapshot(state: State<'_, AppState>) -> Result<PlaybackSnapshot, IpcError> {
+    Ok(state.runtime.engine.snapshot())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueView {
+    pub entries: Vec<QueueEntry>,
+    pub tracks: HashMap<String, Track>,
+    pub current_index: usize,
+}
+
+#[tauri::command]
+pub fn get_queue_tracks(state: State<'_, AppState>) -> Result<QueueView, IpcError> {
+    let (entries, current_index) = state.runtime.engine.queue_entries();
+    let uris: Vec<String> = entries.iter().map(|e| e.track_uri.clone()).collect();
+    let tracks_vec = state
+        .runtime
+        .db
+        .read(|c| tracks_repo::get_tracks_by_uris(c, &uris))?;
+    let mut tracks = HashMap::with_capacity(tracks_vec.len());
+    for t in tracks_vec {
+        tracks.insert(t.uri.clone(), t);
+    }
+    Ok(QueueView {
+        entries,
+        tracks,
+        current_index,
+    })
+}
+
+// --- DSP / EQ ---
+
+#[tauri::command]
+pub fn get_eq_config(state: State<'_, AppState>) -> Result<EqConfig, IpcError> {
+    Ok(state.runtime.engine.snapshot().eq)
+}
+
+#[tauri::command]
+pub fn set_eq_config(state: State<'_, AppState>, config: EqConfig) -> Result<EqConfig, IpcError> {
+    Ok(state.runtime.engine.set_eq(config)?)
+}
+
+#[tauri::command]
+pub fn apply_eq_preset(state: State<'_, AppState>, preset: EqPreset) -> Result<EqConfig, IpcError> {
+    let mut eq = state.runtime.engine.snapshot().eq;
+    eq.preset = preset;
+    eq.bands_db = preset.gains_db();
+    eq.enabled = preset != EqPreset::Flat;
+    Ok(state.runtime.engine.set_eq(eq)?)
+}
+
+#[tauri::command]
+pub fn set_crossfade_secs(state: State<'_, AppState>, seconds: f32) -> Result<f32, IpcError> {
+    let clamped = seconds.clamp(0.0, 12.0);
+    state
+        .runtime
+        .engine
+        .dispatch(PlayerCommand::SetCrossfade { seconds: clamped })?;
+    Ok(clamped)
+}
+
+#[tauri::command]
+pub fn set_replaygain_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, IpcError> {
+    state
+        .runtime
+        .engine
+        .dispatch(PlayerCommand::SetReplayGain { enabled })?;
+    Ok(enabled)
+}
+
+// --- Matcher ---
+
+#[tauri::command]
+pub async fn get_match_candidates(
+    state: State<'_, AppState>,
+    track_uri: String,
+    custom_query: Option<String>,
+) -> Result<Vec<MatchCandidate>, IpcError> {
+    Ok(state
+        .runtime
+        .get_match_candidates(&track_uri, custom_query.as_deref())
+        .await?)
+}
+
+#[tauri::command]
+pub fn pin_track_match(
+    state: State<'_, AppState>,
+    track_uri: String,
+    candidate: MatchCandidate,
+    replay_if_active: bool,
+) -> Result<(), IpcError> {
+    state
+        .runtime
+        .matcher
+        .pin_manual_match(&track_uri, &candidate)?;
+    if replay_if_active {
+        let is_active = state
+            .runtime
+            .engine
+            .snapshot()
+            .current_track
+            .as_ref()
+            .map(|t| t.uri == track_uri)
+            .unwrap_or(false);
+        if is_active {
+            let _ = state
+                .runtime
+                .engine
+                .dispatch(PlayerCommand::ReloadCurrentTrackStream);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_track_match(state: State<'_, AppState>, track_uri: String) -> Result<(), IpcError> {
+    Ok(state.runtime.matcher.clear_match(&track_uri)?)
+}
+
+// --- Lyrics ---
+
+#[tauri::command]
+pub async fn get_lyrics(
+    state: State<'_, AppState>,
+    track_uri: String,
+) -> Result<LyricsDoc, IpcError> {
+    Ok(state.runtime.get_lyrics(&track_uri).await?)
+}
+
+// --- Importers ---
+
+#[tauri::command]
+pub async fn import_exportify_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ImportReport, IpcError> {
+    let db = state.runtime.db.clone();
+    let p = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || importer::exportify::import_exportify_path(&db, &p))
+        .await
+        .map_err(|e| IpcError {
+            code: "import".into(),
+            message: e.to_string(),
+        })?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn import_spotify_gdpr_zip(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ImportReport, IpcError> {
+    let db = state.runtime.db.clone();
+    let p = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || importer::spotify_gdpr::import_gdpr_zip(&db, &p))
+        .await
+        .map_err(|e| IpcError {
+            code: "import".into(),
+            message: e.to_string(),
+        })?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn import_public_playlist_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<ImportReport, IpcError> {
+    Ok(state.runtime.import_public_playlist(&url).await?)
+}
+
+// --- Settings / Cache ---
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, IpcError> {
+    Ok(state.runtime.get_settings()?)
+}
+
+#[tauri::command]
+pub fn update_settings(
+    state: State<'_, AppState>,
+    patch: AppSettings,
+) -> Result<AppSettings, IpcError> {
+    Ok(state.runtime.update_settings(patch)?)
+}
+
+#[tauri::command]
+pub fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, IpcError> {
+    Ok(state.runtime.cache_stats()?)
+}
+
+#[tauri::command]
+pub fn clear_ephemeral_cache(state: State<'_, AppState>) -> Result<CacheStats, IpcError> {
+    Ok(state.runtime.clear_ephemeral_cache()?)
+}
+
+#[tauri::command]
+pub fn set_track_audio_pin(
+    state: State<'_, AppState>,
+    track_uri: String,
+    pinned: bool,
+) -> Result<bool, IpcError> {
+    Ok(state.runtime.cache.set_track_pin(&track_uri, pinned)?)
+}

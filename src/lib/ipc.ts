@@ -1,0 +1,99 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AlbumDetail,
+  AppSettings,
+  ArtistDetail,
+  AuthStatus,
+  CacheStats,
+  EqConfig,
+  EqPreset,
+  FollowedArtist,
+  HomeShelf,
+  ImportReport,
+  LibrarySyncStats,
+  LyricsDoc,
+  MatchCandidate,
+  PlaybackSnapshot,
+  PlayerCommand,
+  PlaylistSummary,
+  QueueView,
+  SavedAlbum,
+  SearchResults,
+  TrackWindowPage,
+  TrackWindowQuery,
+} from "./types";
+
+export const api = {
+  // Auth
+  loginSpotifyEphemeral: () => invoke<AuthStatus>("login_spotify_ephemeral"),
+  loginSpotifyManual: (spDc: string) => invoke<AuthStatus>("login_spotify_manual", { spDc }),
+  logoutSpotify: () => invoke<void>("logout_spotify"),
+  getAuthStatus: () => invoke<AuthStatus>("get_auth_status"),
+
+  // Catalog
+  getHomeShelves: () => invoke<HomeShelf[]>("get_home_shelves"),
+  searchCatalog: (query: string, limit = 20) =>
+    invoke<SearchResults>("search_catalog", { query, limit }),
+  getPlaylistDetail: (uri: string, forceRefresh = false) =>
+    invoke<PlaylistSummary>("get_playlist_detail", { uri, forceRefresh }),
+  getAlbumDetail: (uri: string) => invoke<AlbumDetail>("get_album_detail", { uri }),
+  getArtistDetail: (uri: string) => invoke<ArtistDetail>("get_artist_detail", { uri }),
+  syncSpotifyLibrary: () => invoke<LibrarySyncStats>("sync_spotify_library"),
+
+  // Library
+  queryTracksWindow: (query: TrackWindowQuery) =>
+    invoke<TrackWindowPage>("query_tracks_window", { query }),
+  listPlaylists: () => invoke<PlaylistSummary[]>("list_playlists"),
+  createLocalPlaylist: (name: string, description?: string) =>
+    invoke<PlaylistSummary>("create_local_playlist", { name, description: description ?? null }),
+  deletePlaylist: (uri: string) => invoke<void>("delete_playlist", { uri }),
+  addTracksToPlaylist: (playlistUri: string, trackUris: string[]) =>
+    invoke<number>("add_tracks_to_playlist", { playlistUri, trackUris }),
+  removePlaylistItem: (playlistUri: string, position: number) =>
+    invoke<void>("remove_playlist_item", { playlistUri, position }),
+  toggleLikeTrack: (trackUri: string) => invoke<boolean>("toggle_like_track", { trackUri }),
+  getLikedTrackUris: () => invoke<string[]>("get_liked_track_uris"),
+  getPlaylistTrackUris: (uri: string) => invoke<string[]>("get_playlist_track_uris", { uri }),
+  listSavedAlbums: () => invoke<SavedAlbum[]>("list_saved_albums"),
+  listFollowedArtists: () => invoke<FollowedArtist[]>("list_followed_artists"),
+
+  // Playback
+  dispatch: (cmd: PlayerCommand) => invoke<void>("dispatch_player_command", { cmd }),
+  getPlaybackSnapshot: () => invoke<PlaybackSnapshot>("get_playback_snapshot"),
+  getQueueTracks: () => invoke<QueueView>("get_queue_tracks"),
+
+  // DSP / EQ
+  getEqConfig: () => invoke<EqConfig>("get_eq_config"),
+  setEqConfig: (config: EqConfig) => invoke<EqConfig>("set_eq_config", { config }),
+  applyEqPreset: (preset: EqPreset) => invoke<EqConfig>("apply_eq_preset", { preset }),
+  setCrossfadeSecs: (seconds: number) => invoke<number>("set_crossfade_secs", { seconds }),
+  setReplayGainEnabled: (enabled: boolean) =>
+    invoke<boolean>("set_replaygain_enabled", { enabled }),
+
+  // Matcher
+  getMatchCandidates: (trackUri: string, customQuery?: string) =>
+    invoke<MatchCandidate[]>("get_match_candidates", {
+      trackUri,
+      customQuery: customQuery ?? null,
+    }),
+  pinTrackMatch: (trackUri: string, candidate: MatchCandidate, replayIfActive = true) =>
+    invoke<void>("pin_track_match", { trackUri, candidate, replayIfActive }),
+  clearTrackMatch: (trackUri: string) => invoke<void>("clear_track_match", { trackUri }),
+
+  // Lyrics
+  getLyrics: (trackUri: string) => invoke<LyricsDoc>("get_lyrics", { trackUri }),
+
+  // Importers
+  importExportifyFile: (path: string) => invoke<ImportReport>("import_exportify_file", { path }),
+  importSpotifyGdprZip: (path: string) => invoke<ImportReport>("import_spotify_gdpr_zip", { path }),
+  importPublicPlaylistUrl: (url: string) =>
+    invoke<ImportReport>("import_public_playlist_url", { url }),
+
+  // Settings / Cache
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  updateSettings: (patch: AppSettings) => invoke<AppSettings>("update_settings", { patch }),
+  getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
+  clearEphemeralCache: () => invoke<CacheStats>("clear_ephemeral_cache"),
+  setTrackAudioPin: (trackUri: string, pinned: boolean) =>
+    invoke<boolean>("set_track_audio_pin", { trackUri, pinned }),
+};

@@ -1,0 +1,174 @@
+<script lang="ts">
+  import { GripVertical, ListMusic, MicVocal, Trash2, X } from "lucide-svelte";
+  import { api } from "../../ipc";
+  import { player, sendCmd } from "../../stores/player.svelte";
+  import { ui } from "../../stores/ui.svelte";
+  import type { LyricsDoc } from "../../types";
+  import CachedImage from "../common/CachedImage.svelte";
+
+  let lyrics = $state<LyricsDoc | null>(null);
+  let loadingLyrics = $state(false);
+  let lastTrackUri = "";
+  let dragFrom = $state<number | null>(null);
+  let dragOver = $state<number | null>(null);
+
+  let activeTrack = $derived(player.snapshot.currentTrack);
+  let posMs = $derived(player.snapshot.positionMs);
+
+  let activeLineIdx = $derived.by(() => {
+    if (!lyrics || !lyrics.synced || lyrics.lines.length === 0) return -1;
+    let lo = 0;
+    let hi = lyrics.lines.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lyrics.lines[mid].timeMs <= posMs) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  });
+
+  $effect(() => {
+    const uri = activeTrack?.uri ?? "";
+    if (ui.drawer === "lyrics" && uri && uri !== lastTrackUri) {
+      lastTrackUri = uri;
+      loadingLyrics = true;
+      lyrics = null;
+      api
+        .getLyrics(uri)
+        .then((doc) => (lyrics = doc))
+        .catch(() => (lyrics = null))
+        .finally(() => (loadingLyrics = false));
+    }
+  });
+
+  function onDrop(targetIdx: number) {
+    if (dragFrom !== null && dragFrom !== targetIdx) {
+      sendCmd({ type: "reorderQueue", fromIndex: dragFrom, toIndex: targetIdx });
+    }
+    dragFrom = null;
+    dragOver = null;
+  }
+</script>
+
+{#if ui.drawer !== "closed"}
+  <aside class="w-[310px] shrink-0 bg-[#121212] rounded-lg flex flex-col overflow-hidden">
+    <div class="h-12 px-3 flex items-center justify-between border-b border-white/[0.06] shrink-0">
+      <div class="flex gap-1">
+        <button
+          onclick={() => (ui.drawer = "lyrics")}
+          class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer
+            {ui.drawer === 'lyrics' ? 'bg-[#282828] text-white' : 'text-[#b3b3b3] hover:text-white'}"
+        >
+          <MicVocal class="w-3.5 h-3.5" /> Lyrics
+        </button>
+        <button
+          onclick={() => (ui.drawer = "queue")}
+          class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer
+            {ui.drawer === 'queue' ? 'bg-[#282828] text-white' : 'text-[#b3b3b3] hover:text-white'}"
+        >
+          <ListMusic class="w-3.5 h-3.5" /> Queue
+        </button>
+      </div>
+      <button
+        onclick={() => (ui.drawer = "closed")}
+        class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer"
+        title="Close panel"
+      >
+        <X class="w-4 h-4" />
+      </button>
+    </div>
+
+    {#if ui.drawer === "lyrics"}
+      <div class="flex-1 overflow-y-auto p-4 space-y-3">
+        {#if !activeTrack}
+          <div class="text-sm text-[#727272] pt-8 text-center">Play a track to see synced lyrics.</div>
+        {:else if loadingLyrics}
+          <div class="text-sm text-[#a7a7a7] pt-8 text-center">Loading lyrics from LRCLIB…</div>
+        {:else if lyrics?.instrumental}
+          <div class="text-sm text-[#a7a7a7] pt-8 text-center">Instrumental track</div>
+        {:else if lyrics?.synced && lyrics.lines.length > 0}
+          {#each lyrics.lines as line, idx}
+            <button
+              onclick={() => sendCmd({ type: "seek", positionMs: line.timeMs })}
+              class="block w-full text-left text-[17px] leading-snug font-bold transition-colors cursor-pointer
+                {idx === activeLineIdx
+                ? 'text-[#1db954]'
+                : idx < activeLineIdx
+                  ? 'text-white/55 hover:text-white'
+                  : 'text-white/80 hover:text-white'}"
+            >
+              {line.text || "♪"}
+            </button>
+          {/each}
+        {:else if lyrics?.plainLyrics}
+          <div class="text-sm leading-relaxed text-[#d4d4d4] whitespace-pre-wrap">
+            {lyrics.plainLyrics}
+          </div>
+        {:else}
+          <div class="text-sm text-[#727272] pt-8 text-center">No lyrics found for this track.</div>
+        {/if}
+      </div>
+    {:else}
+      <div class="flex items-center justify-between px-3 py-2 text-xs text-[#a7a7a7]">
+        <span>{player.queue.entries.length} tracks in queue</span>
+        {#if player.queue.entries.length > player.queue.currentIndex + 1}
+          <button
+            onclick={() => sendCmd({ type: "clearUpNext" })}
+            class="hover:text-white cursor-pointer"
+          >
+            Clear up next
+          </button>
+        {/if}
+      </div>
+      <div class="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
+        {#each player.queue.entries as entry, idx (entry.uid)}
+          {@const tr = player.queue.tracks[entry.trackUri]}
+          {@const isCur = idx === player.queue.currentIndex}
+          <div
+            role="listitem"
+            draggable="true"
+            ondragstart={() => (dragFrom = idx)}
+            ondragover={(e) => {
+              e.preventDefault();
+              dragOver = idx;
+            }}
+            ondrop={() => onDrop(idx)}
+            ondragend={() => {
+              dragFrom = null;
+              dragOver = null;
+            }}
+            class="group flex items-center gap-2 p-1.5 rounded-md transition-colors
+              {dragOver === idx ? 'border-t-2 border-[#1db954]' : ''}
+              {isCur ? 'bg-[#242424]' : 'hover:bg-[#1f1f1f]'}"
+          >
+            <GripVertical class="w-3.5 h-3.5 text-[#5c5c5c] cursor-grab shrink-0" />
+            <CachedImage src={tr?.artworkUrl ?? null} alt={tr?.title ?? ""} className="w-9 h-9" />
+            <button
+              onclick={() => sendCmd({ type: "jumpToQueueIndex", index: idx })}
+              class="min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <div class="text-xs font-semibold truncate {isCur ? 'text-[#1db954]' : 'text-white'}">
+                {tr?.title ?? entry.trackUri}
+              </div>
+              <div class="text-[11px] text-[#a7a7a7] truncate">{tr?.artistsDisplay ?? ""}</div>
+            </button>
+            {#if !isCur}
+              <button
+                onclick={() => sendCmd({ type: "removeQueueItem", uid: entry.uid })}
+                class="opacity-0 group-hover:opacity-100 p-1 text-[#727272] hover:text-white cursor-pointer"
+                title="Remove"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </aside>
+{/if}

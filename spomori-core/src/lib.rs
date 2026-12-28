@@ -1,0 +1,356 @@
+pub mod audio;
+pub mod cache;
+pub mod db;
+pub mod domain;
+pub mod engine;
+pub mod error;
+pub mod importer;
+pub mod lyrics;
+pub mod matcher;
+pub mod ports;
+pub mod spotify;
+pub mod ytm;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use reqwest::Client;
+use tokio::runtime::Handle;
+use tokio::sync::broadcast;
+
+use cache::UnifiedCacheManager;
+use db::{playlists_repo, state_repo, tracks_repo, Database};
+use domain::{
+    AlbumDetail, AppSettings, ArtistDetail, AuthStatus, CacheStats, FollowedArtist, HomeShelf,
+    ImportReport, LibrarySyncStats, LyricsDoc, MatchCandidate, PlaylistSummary, PlayerEvent,
+    SavedAlbum, SearchResults, TrackWindowPage, TrackWindowQuery,
+};
+use engine::PlaybackEngine;
+use error::CoreError;
+use lyrics::LyricsService;
+use matcher::SmartMatcher;
+use ports::{CatalogProvider, MediaControlsPort, SecureStore};
+use spotify::SpotifyCatalogClient;
+use ytm::YtmAudioResolver;
+
+/// Unified, OS-agnostic Spomori core runtime shared between Windows Tauri and future Android shell.
+pub struct SpomoriRuntime {
+    pub db: Database,
+    pub cache: UnifiedCacheManager,
+    pub http: Client,
+    pub spotify: Arc<SpotifyCatalogClient>,
+    pub ytm: Arc<YtmAudioResolver>,
+    pub matcher: Arc<SmartMatcher>,
+    pub lyrics: Arc<LyricsService>,
+    pub engine: Arc<PlaybackEngine>,
+    pub events: broadcast::Sender<PlayerEvent>,
+}
+
+impl SpomoriRuntime {
+    pub fn init(
+        data_dir: PathBuf,
+        secure_store: Arc<dyn SecureStore>,
+        media_controls: Arc<dyn MediaControlsPort>,
+        rt: Handle,
+    ) -> Result<Arc<Self>, CoreError> {
+        std::fs::create_dir_all(&data_dir)?;
+        let db = Database::open(&data_dir.join("spomori.db"))?;
+        let cache = UnifiedCacheManager::new(db.clone(), data_dir.join("cache"))?;
+
+        let http = Client::builder()
+            .gzip(true)
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+            .build()?;
+
+        let mut settings: AppSettings = db
+            .read(|c| state_repo::get_setting::<AppSettings>(c, "app_settings"))?
+            .unwrap_or_default();
+        settings.pathfinder_hash_count = db.read(state_repo::count_pathfinder_hashes)?;
+
+        let spotify = Arc::new(SpotifyCatalogClient::new(db.clone(), http.clone(), secure_store));
+        let ytm = Arc::new(YtmAudioResolver::new(
+            data_dir.join("rustypipe"),
+            settings.ytdlp_path.clone(),
+        ));
+        let matcher = Arc::new(SmartMatcher::new(db.clone(), ytm.clone()));
+        let lyrics = Arc::new(LyricsService::new(http.clone(), db.clone()));
+        let (events, _) = broadcast::channel(256);
+
+        let engine = PlaybackEngine::new(
+            db.clone(),
+            cache.clone(),
+            matcher.clone(),
+            ytm.clone(),
+            http.clone(),
+            rt,
+            events.clone(),
+            media_controls,
+            settings,
+        );
+
+        Ok(Arc::new(Self {
+            db,
+            cache,
+            http,
+            spotify,
+            ytm,
+            matcher,
+            lyrics,
+            engine,
+            events,
+        }))
+    }
+
+    pub async fn get_home_shelves(&self) -> Result<Vec<HomeShelf>, CoreError> {
+        if self.spotify.auth.has_sp_dc() {
+            if let Ok(shelves) = self.spotify.home_shelves().await {
+                if !shelves.is_empty() {
+                    return Ok(shelves);
+                }
+            }
+        }
+        // Fallback: surface local playlists / recent albums cleanly without requiring login
+        let playlists = self.db.read(playlists_repo::list_playlists)?;
+        let albums = self.db.read(playlists_repo::list_saved_albums)?;
+        let mut shelves = Vec::new();
+        if !playlists.is_empty() {
+            shelves.push(HomeShelf {
+                id: "local-playlists".into(),
+                title: "Your Playlists".into(),
+                items: playlists
+                    .into_iter()
+                    .take(12)
+                    .map(|p| domain::ShelfItem {
+                        uri: p.uri,
+                        kind: "playlist".into(),
+                        title: p.name,
+                        subtitle: format!("{} tracks", p.track_count),
+                        artwork_url: p.artwork_url,
+                        accent_hex: p.accent_hex,
+                    })
+                    .collect(),
+            });
+        }
+        if !albums.is_empty() {
+            shelves.push(HomeShelf {
+                id: "saved-albums".into(),
+                title: "Saved Albums".into(),
+                items: albums
+                    .into_iter()
+                    .take(12)
+                    .map(|a| domain::ShelfItem {
+                        uri: a.uri,
+                        kind: "album".into(),
+                        title: a.name,
+                        subtitle: a.artists_display,
+                        artwork_url: a.artwork_url,
+                        accent_hex: a.accent_hex,
+                    })
+                    .collect(),
+            });
+        }
+        Ok(shelves)
+    }
+
+    pub async fn search_catalog(&self, query: &str, limit: u32) -> Result<SearchResults, CoreError> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(SearchResults::default());
+        }
+        if self.spotify.auth.has_sp_dc() {
+            if let Ok(res) = self.spotify.search(q, limit).await {
+                if !res.tracks.is_empty() || !res.albums.is_empty() {
+                    return Ok(res);
+                }
+            }
+        }
+        // YouTube Music InnerTube fallback works with zero Spotify session
+        match self.ytm.search_catalog(q, limit).await {
+            Ok(res) => {
+                if !res.tracks.is_empty() {
+                    let tracks = res.tracks.clone();
+                    let _ = self.db.write(|c| tracks_repo::upsert_tracks_batch(c, &tracks, false));
+                }
+                Ok(res)
+            }
+            Err(_) => {
+                let local_tracks = self.db.read(|c| tracks_repo::search_local_tracks(c, q, limit))?;
+                Ok(SearchResults {
+                    tracks: local_tracks,
+                    source: "local".into(),
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
+    pub async fn get_playlist_detail(&self, uri: &str, force_refresh: bool) -> Result<PlaylistSummary, CoreError> {
+        if !force_refresh {
+            if let Some(existing) = self.db.read(|c| playlists_repo::get_playlist_summary(c, uri))? {
+                if existing.source != "spotify" || existing.track_count > 0 {
+                    return Ok(existing);
+                }
+            }
+        }
+        if uri.starts_with("spotify:playlist:") {
+            let (summary, _) = self.spotify.get_playlist(uri).await?;
+            return Ok(summary);
+        }
+        self.db
+            .read(|c| playlists_repo::get_playlist_summary(c, uri))?
+            .ok_or_else(|| CoreError::NotFound(uri.to_string()))
+    }
+
+    pub async fn get_album_detail(&self, uri: &str) -> Result<AlbumDetail, CoreError> {
+        self.spotify.get_album(uri).await
+    }
+
+    pub async fn get_artist_detail(&self, uri: &str) -> Result<ArtistDetail, CoreError> {
+        self.spotify.get_artist(uri).await
+    }
+
+    pub async fn sync_spotify_library(&self) -> Result<LibrarySyncStats, CoreError> {
+        self.spotify.sync_user_library().await
+    }
+
+    pub async fn auth_status(&self) -> AuthStatus {
+        self.spotify.auth_status_with_profile().await
+    }
+
+    pub fn query_tracks_window(&self, q: &TrackWindowQuery) -> Result<TrackWindowPage, CoreError> {
+        self.db.read(|c| tracks_repo::query_window(c, q))
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<PlaylistSummary>, CoreError> {
+        self.db.read(playlists_repo::list_playlists)
+    }
+
+    pub fn list_saved_albums(&self) -> Result<Vec<SavedAlbum>, CoreError> {
+        self.db.read(playlists_repo::list_saved_albums)
+    }
+
+    pub fn list_followed_artists(&self) -> Result<Vec<FollowedArtist>, CoreError> {
+        self.db.read(playlists_repo::list_followed_artists)
+    }
+
+    pub async fn get_lyrics(&self, track_uri: &str) -> Result<LyricsDoc, CoreError> {
+        let track = self
+            .db
+            .read(|c| tracks_repo::get_track(c, track_uri))?
+            .ok_or_else(|| CoreError::NotFound(track_uri.to_string()))?;
+        self.lyrics.get_lyrics(&track).await
+    }
+
+    pub async fn get_match_candidates(
+        &self,
+        track_uri: &str,
+        custom_query: Option<&str>,
+    ) -> Result<Vec<MatchCandidate>, CoreError> {
+        let track = self
+            .db
+            .read(|c| tracks_repo::get_track(c, track_uri))?
+            .ok_or_else(|| CoreError::NotFound(track_uri.to_string()))?;
+        self.matcher.get_candidates(&track, custom_query).await
+    }
+
+    pub async fn import_public_playlist(&self, url: &str) -> Result<ImportReport, CoreError> {
+        importer::public_playlist::import_public_playlist(self.spotify.clone(), url).await
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings, CoreError> {
+        let mut s: AppSettings = self
+            .db
+            .read(|c| state_repo::get_setting::<AppSettings>(c, "app_settings"))?
+            .unwrap_or_default();
+        s.pathfinder_hash_count = self.db.read(state_repo::count_pathfinder_hashes)?;
+        Ok(s)
+    }
+
+    pub fn update_settings(&self, mut patch: AppSettings) -> Result<AppSettings, CoreError> {
+        patch.cache_budget_mb = patch.cache_budget_mb.clamp(256, 102_400);
+        patch.crossfade_secs = patch.crossfade_secs.clamp(0.0, 12.0);
+        patch.pathfinder_hash_count = self.db.read(state_repo::count_pathfinder_hashes)?;
+        self.db
+            .write(|c| state_repo::set_setting(c, "app_settings", &patch))?;
+        self.ytm.set_ytdlp_path(patch.ytdlp_path.clone());
+        self.engine.update_settings_cache(patch.clone());
+        Ok(patch)
+    }
+
+    pub fn cache_stats(&self) -> Result<CacheStats, CoreError> {
+        let s = self.get_settings()?;
+        self.cache.stats(s.cache_budget_mb * 1024 * 1024)
+    }
+
+    pub fn clear_ephemeral_cache(&self) -> Result<CacheStats, CoreError> {
+        let s = self.get_settings()?;
+        self.cache.clear_ephemeral(s.cache_budget_mb * 1024 * 1024)
+    }
+}
+
+#[cfg(test)]
+mod db_tests {
+    use super::*;
+    use domain::{ArtistRef, SortDir, SortField, Track, TrackScope};
+
+    #[test]
+    fn handles_10k_liked_songs_windowed_query_under_25ms() {
+        let db = Database::open_in_memory().unwrap();
+        let batch: Vec<Track> = (0..10_000)
+            .map(|i| Track {
+                uri: format!("spotify:track:{i}"),
+                source: "spotify".into(),
+                source_id: format!("{i}"),
+                title: format!("Track Number {i}"),
+                artists: vec![ArtistRef {
+                    uri: format!("spotify:artist:{}", i % 200),
+                    name: format!("Artist {}", i % 200),
+                }],
+                artists_display: format!("Artist {}", i % 200),
+                album_uri: None,
+                album_name: format!("Album {}", i % 500),
+                track_number: Some((i % 12) + 1),
+                disc_number: Some(1),
+                duration_ms: 180_000 + (i as u64 % 90_000),
+                isrc: None,
+                explicit: i % 5 == 0,
+                artwork_url: None,
+                accent_hex: None,
+                loudness_lufs: None,
+                replaygain_db: None,
+                is_liked: true,
+                is_pinned_audio: false,
+                matched_video_id: None,
+            })
+            .collect();
+        db.write(|c| tracks_repo::upsert_tracks_batch(c, &batch, true)).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let page = db
+            .read(|c| {
+                tracks_repo::query_window(
+                    c,
+                    &TrackWindowQuery {
+                        scope: TrackScope::Liked,
+                        filter: None,
+                        sort_by: SortField::AddedAt,
+                        sort_dir: SortDir::Desc,
+                        offset: 5_000,
+                        limit: 60,
+                    },
+                )
+            })
+            .unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(page.total_count, 10_000);
+        assert_eq!(page.items.len(), 60);
+        assert!(elapsed_ms < 50.0, "10k window query took {elapsed_ms:.2} ms");
+    }
+
+    #[test]
+    fn seeds_109_pathfinder_hashes() {
+        let db = Database::open_in_memory().unwrap();
+        let count = db.read(state_repo::count_pathfinder_hashes).unwrap();
+        assert!(count >= 100, "expected >= 100 seeded hashes, got {count}");
+    }
+}

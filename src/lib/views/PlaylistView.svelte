@@ -1,0 +1,118 @@
+<script lang="ts">
+  import { Play, RefreshCw, Trash2 } from "lucide-svelte";
+  import { api } from "../ipc";
+  import { refreshLibrary } from "../stores/library.svelte";
+  import { sendCmd } from "../stores/player.svelte";
+  import { navigate } from "../stores/router.svelte";
+  import { pushToast } from "../stores/ui.svelte";
+  import type { PlaylistSummary, TrackScope } from "../types";
+  import CachedImage from "../components/common/CachedImage.svelte";
+  import VirtualTrackList from "../components/library/VirtualTrackList.svelte";
+
+  let { uri, fixedTitle, fixedScope }: { uri?: string; fixedTitle?: string; fixedScope?: TrackScope } = $props();
+
+  let summary = $state<PlaylistSummary | null>(null);
+  let refreshKey = $state(0);
+
+  let scope = $derived<TrackScope>(fixedScope ?? { kind: "playlist", uri: uri ?? "" });
+  let contextUri = $derived(uri ?? fixedScope?.kind ?? "library");
+  let headerTitle = $derived(fixedTitle ?? summary?.name ?? "Playlist");
+  let accent = $derived(summary?.accentHex ?? "#1db954");
+
+  async function load(force = false) {
+    if (!uri || fixedScope) return;
+    try {
+      summary = await api.getPlaylistDetail(uri, force);
+      refreshKey += 1;
+    } catch (e: any) {
+      pushToast(e?.message ?? "Failed to load playlist", "error");
+    }
+  }
+
+  $effect(() => {
+    uri;
+    fixedScope;
+    load(false);
+  });
+
+  async function playAll() {
+    if (uri && !fixedScope) {
+      const uris = await api.getPlaylistTrackUris(uri);
+      if (uris.length > 0) {
+        await sendCmd({ type: "playContext", contextUri, trackUris: uris, startIndex: 0 });
+      }
+      return;
+    }
+    const page = await api.queryTracksWindow({
+      scope,
+      filter: null,
+      sortBy: "addedAt",
+      sortDir: "desc",
+      offset: 0,
+      limit: 120,
+    });
+    if (page.items.length > 0) {
+      await sendCmd({
+        type: "playContext",
+        contextUri,
+        trackUris: page.items.map((t) => t.uri),
+        startIndex: 0,
+      });
+    }
+  }
+
+  async function delPlaylist() {
+    if (!uri) return;
+    await api.deletePlaylist(uri);
+    await refreshLibrary();
+    navigate({ view: "home" });
+    pushToast("Deleted playlist");
+  }
+</script>
+
+<div class="flex flex-col h-full min-h-0">
+  <div
+    class="px-6 pt-7 pb-5 flex items-end gap-5 shrink-0"
+    style="background: linear-gradient(180deg, {accent}33 0%, #121212 100%);"
+  >
+    <CachedImage src={summary?.artworkUrl ?? null} alt={headerTitle} className="w-40 h-40 shadow-2xl" />
+    <div class="min-w-0 flex-1 space-y-2">
+      <div class="text-xs font-semibold uppercase tracking-wider text-white/80">
+        {fixedScope ? "Library" : "Playlist"}
+      </div>
+      <h1 class="text-4xl font-extrabold text-white tracking-tight truncate">{headerTitle}</h1>
+      {#if summary?.description}
+        <p class="text-sm text-[#c4c4c4] line-clamp-2">{summary.description}</p>
+      {/if}
+      <div class="flex items-center gap-3 pt-1">
+        <button
+          onclick={playAll}
+          class="w-12 h-12 rounded-full bg-[#1db954] hover:bg-[#1ed760] hover:scale-105 transition-transform flex items-center justify-center cursor-pointer shadow-lg"
+          title="Play"
+        >
+          <Play class="w-5 h-5 fill-black text-black ml-0.5" />
+        </button>
+        {#if uri && summary?.source === "spotify"}
+          <button
+            onclick={() => load(true)}
+            class="p-2 rounded-full text-[#b3b3b3] hover:text-white hover:bg-white/10 cursor-pointer"
+            title="Refresh from Spotify"
+          >
+            <RefreshCw class="w-4 h-4" />
+          </button>
+        {/if}
+        {#if uri && summary?.source !== "spotify"}
+          <button
+            onclick={delPlaylist}
+            class="p-2 rounded-full text-[#b3b3b3] hover:text-red-400 hover:bg-white/10 cursor-pointer"
+            title="Delete playlist"
+          >
+            <Trash2 class="w-4 h-4" />
+          </button>
+        {/if}
+      </div>
+    </div>
+  </div>
+
+  <VirtualTrackList {scope} {contextUri} {refreshKey} />
+</div>

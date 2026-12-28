@@ -1,0 +1,193 @@
+use serde::{Deserialize, Serialize};
+
+use super::dsp::EqConfig;
+use super::media::Track;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackStatus {
+    Stopped,
+    Buffering,
+    Playing,
+    Paused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::All => "all",
+            Self::One => "one",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "all" => Self::All,
+            "one" => Self::One,
+            _ => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEntry {
+    pub uid: String,
+    pub track_uri: String,
+    pub is_user_queued: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSnapshot {
+    pub status: PlaybackStatus,
+    pub current_track: Option<Track>,
+    pub context_uri: Option<String>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub buffered_ms: u64,
+    pub volume: f32,
+    pub muted: bool,
+    pub shuffle: bool,
+    pub repeat_mode: RepeatMode,
+    pub crossfade_secs: f32,
+    pub replaygain_enabled: bool,
+    pub eq: EqConfig,
+    pub queue_index: usize,
+    pub queue_len: usize,
+    pub audio_codec: Option<String>,
+}
+
+impl Default for PlaybackSnapshot {
+    fn default() -> Self {
+        Self {
+            status: PlaybackStatus::Stopped,
+            current_track: None,
+            context_uri: None,
+            position_ms: 0,
+            duration_ms: 0,
+            buffered_ms: 0,
+            volume: 0.85,
+            muted: false,
+            shuffle: false,
+            repeat_mode: RepeatMode::Off,
+            crossfade_secs: 0.0,
+            replaygain_enabled: true,
+            eq: EqConfig::default(),
+            queue_index: 0,
+            queue_len: 0,
+            audio_codec: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum PlayerCommand {
+    PlayTrack {
+        #[serde(alias = "track_uri")]
+        track_uri: String,
+    },
+    PlayContext {
+        #[serde(alias = "context_uri")]
+        context_uri: String,
+        #[serde(alias = "track_uris")]
+        track_uris: Vec<String>,
+        #[serde(alias = "start_index")]
+        start_index: usize,
+    },
+    Play,
+    Pause,
+    TogglePlayPause,
+    Next,
+    Previous,
+    Seek {
+        #[serde(alias = "position_ms")]
+        position_ms: u64,
+    },
+    SetVolume {
+        volume: f32,
+    },
+    SetMute {
+        muted: bool,
+    },
+    SetShuffle {
+        enabled: bool,
+    },
+    SetRepeat {
+        mode: RepeatMode,
+    },
+    SetCrossfade {
+        seconds: f32,
+    },
+    SetReplayGain {
+        enabled: bool,
+    },
+    SetEq {
+        config: EqConfig,
+    },
+    EnqueueNext {
+        #[serde(alias = "track_uri")]
+        track_uri: String,
+    },
+    EnqueueEnd {
+        #[serde(alias = "track_uri")]
+        track_uri: String,
+    },
+    RemoveQueueItem {
+        uid: String,
+    },
+    ReorderQueue {
+        #[serde(alias = "from_index")]
+        from_index: usize,
+        #[serde(alias = "to_index")]
+        to_index: usize,
+    },
+    JumpToQueueIndex {
+        index: usize,
+    },
+    ClearUpNext,
+    ReloadCurrentTrackStream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum PlayerEvent {
+    Tick {
+        position_ms: u64,
+        duration_ms: u64,
+        buffered_ms: u64,
+        is_playing: bool,
+    },
+    StateChanged {
+        snapshot: Box<PlaybackSnapshot>,
+    },
+    QueueChanged {
+        entries: Vec<QueueEntry>,
+        current_index: usize,
+    },
+    MatchResolved {
+        track_uri: String,
+        ytm_video_id: String,
+        confidence: f32,
+    },
+    ImportProgress {
+        job_id: String,
+        stage: String,
+        done: u32,
+        total: u32,
+    },
+    Warning {
+        code: String,
+        message: String,
+    },
+}

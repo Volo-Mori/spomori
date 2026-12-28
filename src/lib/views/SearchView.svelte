@@ -1,0 +1,150 @@
+<script lang="ts">
+  import { Heart, Play, Search, Wand2 } from "lucide-svelte";
+  import { api } from "../ipc";
+  import { library, toggleLike } from "../stores/library.svelte";
+  import { sendCmd } from "../stores/player.svelte";
+  import { ui } from "../stores/ui.svelte";
+  import { formatDuration, type SearchResults } from "../types";
+  import CachedImage from "../components/common/CachedImage.svelte";
+  import ShelfRow from "../components/library/ShelfRow.svelte";
+
+  let { initialQuery = "" }: { initialQuery?: string } = $props();
+
+  let query = $state("");
+  let tab = $state<"all" | "tracks" | "albums" | "artists" | "playlists">("all");
+  let results = $state<SearchResults | null>(null);
+  let loading = $state(false);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    if (initialQuery && initialQuery !== query) {
+      query = initialQuery;
+      runSearch(initialQuery);
+    }
+  });
+
+  async function runSearch(q: string) {
+    if (!q.trim()) {
+      results = null;
+      return;
+    }
+    loading = true;
+    try {
+      results = await api.searchCatalog(q.trim(), 20);
+    } catch {
+      results = null;
+    } finally {
+      loading = false;
+    }
+  }
+
+  function onInput() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => runSearch(query), 220);
+  }
+</script>
+
+<div class="p-6 overflow-y-auto h-full">
+  <div class="flex items-center gap-3 mb-5">
+    <div class="relative flex-1 max-w-lg">
+      <Search class="w-4 h-4 text-[#a7a7a7] absolute left-4 top-1/2 -translate-y-1/2" />
+      <input
+        bind:value={query}
+        oninput={onInput}
+        placeholder="What do you want to play?"
+        class="w-full h-11 pl-11 pr-4 rounded-full bg-[#242424] text-sm text-white placeholder:text-[#8c8c8c] outline-none focus:ring-2 focus:ring-white/30"
+      />
+    </div>
+    {#if results}
+      <span class="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/[0.08] text-[#b3b3b3]">
+        {results.source}
+      </span>
+    {/if}
+  </div>
+
+  {#if results}
+    <div class="flex gap-2 mb-6">
+      {#each [
+        { id: "all", label: "All" },
+        { id: "tracks", label: "Songs" },
+        { id: "albums", label: "Albums" },
+        { id: "artists", label: "Artists" },
+        { id: "playlists", label: "Playlists" },
+      ] as t}
+        <button
+          onclick={() => (tab = t.id as typeof tab)}
+          class="px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer
+            {tab === t.id ? 'bg-white text-black' : 'bg-[#242424] text-[#e0e0e0] hover:bg-[#303030]'}"
+        >
+          {t.label}
+        </button>
+      {/each}
+    </div>
+
+    {#if (tab === "all" || tab === "tracks") && results.tracks.length > 0}
+      <section class="mb-8">
+        <h2 class="text-xl font-bold text-white mb-3">Songs</h2>
+        <div class="space-y-0.5">
+          {#each tab === "all" ? results.tracks.slice(0, 6) : results.tracks as t, idx (t.uri)}
+            {@const liked = library.likedUris.has(t.uri)}
+            <div
+              role="row"
+              tabindex="0"
+              ondblclick={() =>
+                sendCmd({
+                  type: "playContext",
+                  contextUri: `search:${query}`,
+                  trackUris: results!.tracks.map((x) => x.uri),
+                  startIndex: idx,
+                })}
+              class="group flex items-center gap-3 px-3 py-2 rounded-md hover:bg-white/[0.08]"
+            >
+              <button
+                onclick={() => sendCmd({ type: "playTrack", trackUri: t.uri })}
+                class="relative w-10 h-10 shrink-0 cursor-pointer"
+              >
+                <CachedImage src={t.artworkUrl} alt={t.title} className="w-10 h-10" />
+                <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 rounded-md flex items-center justify-center">
+                  <Play class="w-4 h-4 fill-white text-white" />
+                </div>
+              </button>
+              <div class="min-w-0 flex-1">
+                <div class="text-sm font-medium text-white truncate">{t.title}</div>
+                <div class="text-xs text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
+              </div>
+              <button onclick={() => toggleLike(t.uri)} class="p-1.5 text-[#b3b3b3] hover:text-white cursor-pointer">
+                <Heart class="w-4 h-4 {liked ? 'text-[#1db954] fill-[#1db954]' : ''}" />
+              </button>
+              <button
+                onclick={() => (ui.fixMatchTrack = t)}
+                class="p-1.5 text-[#b3b3b3] hover:text-[#1db954] opacity-0 group-hover:opacity-100 cursor-pointer"
+                title="Fix audio match"
+              >
+                <Wand2 class="w-4 h-4" />
+              </button>
+              <span class="text-xs font-mono text-[#a7a7a7] w-11 text-right">
+                {formatDuration(t.durationMs)}
+              </span>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if (tab === "all" || tab === "albums") && results.albums.length > 0}
+      <ShelfRow title="Albums" items={results.albums} />
+    {/if}
+    {#if (tab === "all" || tab === "artists") && results.artists.length > 0}
+      <ShelfRow title="Artists" items={results.artists} />
+    {/if}
+    {#if (tab === "all" || tab === "playlists") && results.playlists.length > 0}
+      <ShelfRow title="Playlists" items={results.playlists} />
+    {/if}
+  {:else if loading}
+    <div class="text-sm text-[#a7a7a7] py-12 text-center">Searching…</div>
+  {:else}
+    <div class="text-sm text-[#727272] py-12 text-center">
+      Search songs, artists, albums, or playlists. Works with Spotify or YouTube Music fallback.
+    </div>
+  {/if}
+</div>

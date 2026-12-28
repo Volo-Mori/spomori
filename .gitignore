@@ -1,0 +1,20 @@
+# Rust
+/target
+Cargo.lock
+
+# Frontend
+/node_modules
+/dist
+
+# Tauri
+/src-tauri/target
+/src-tauri/gen
+
+# Temp / Neon Overdrive artifacts
+.neon-*
+.spotify-hashes-*.json
+pathfinder_hashes_seed.json
+*.log
+*.db
+*.db-shm
+*.db-wal

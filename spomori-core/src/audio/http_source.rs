@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
+use std::time::Duration;
 
 use reqwest::header::RANGE;
 use reqwest::Client;
@@ -18,16 +19,20 @@ use crate::ytm::YtmAudioResolver;
 const CHUNK_SIZE: u64 = 256 * 1024; // 256 KiB chunks
 
 struct SharedRangeState {
-    file: File,
+    file: Option<File>,
     chunks_done: Vec<bool>,
     stream_url: String,
     content_length: u64,
     mime_type: String,
     promoted: bool,
+    full_response_eof: bool,
 }
 
-/// Seekable HTTP Range-streaming MediaSource backed by a local sparse `.part` file.
-/// Supports seamless mid-stream HTTP 403/410 fresh URL re-resolve & range resume.
+/// Seekable HTTP Range-streaming MediaSource backed by a per-session unique sparse `.part` file.
+/// - Drops the open file handle before `rename` (prevents Windows ERROR_SHARING_VIOLATION).
+/// - Validates format & length parity on mid-stream 403/410 URL refresh.
+/// - Handles HTTP 200 (only on chunk 0), 206 Partial Content, and 416 Range Not Satisfiable (EOF).
+/// - Cleans up unpromoted `.part` files on Drop.
 pub struct HttpRangeMediaSource {
     track_uri: String,
     video_id: String,
@@ -45,6 +50,19 @@ pub struct HttpRangeMediaSource {
     cursor: u64,
     buffered_bytes: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+}
+
+impl Drop for HttpRangeMediaSource {
+    fn drop(&mut self) {
+        let promoted = {
+            let mut st = self.state.lock().unwrap();
+            st.file.take(); // Ensure OS handle is closed before unlinking
+            st.promoted
+        };
+        if !promoted {
+            let _ = std::fs::remove_file(&self.part_path);
+        }
+    }
 }
 
 impl HttpRangeMediaSource {
@@ -70,14 +88,15 @@ impl HttpRangeMediaSource {
         if let Some(parent) = final_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let part_path = final_path.with_extension(format!("{ext}.part"));
+        // Unique per-session temp path so Repeat-One or rapid skip never truncates another reader
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let part_path = final_path.with_extension(format!("{ext}.{}.part", &nonce[..12]));
 
         let content_length = initial.content_length.unwrap_or(0);
         let file = OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .read(true)
             .write(true)
-            .truncate(true)
             .open(&part_path)?;
 
         let num_chunks = if content_length > 0 {
@@ -88,12 +107,13 @@ impl HttpRangeMediaSource {
 
         let buffered_bytes = Arc::new(AtomicU64::new(0));
         let state = Arc::new(Mutex::new(SharedRangeState {
-            file,
+            file: Some(file),
             chunks_done: vec![false; num_chunks],
             stream_url: initial.url,
             content_length,
             mime_type: initial.mime_type,
             promoted: false,
+            full_response_eof: false,
         }));
 
         let src = Self {
@@ -115,26 +135,53 @@ impl HttpRangeMediaSource {
             cancel,
         };
 
-        // Pre-fetch chunk 0 immediately so Symphonia probe() succeeds with zero wait
-        src.ensure_chunk(0)?;
+        // Pre-fetch chunk 0 immediately so Symphonia probe() succeeds with zero stall
+        let _ = src.ensure_chunk(0)?;
         Ok((src, buffered_bytes))
     }
 
-    fn ensure_chunk(&self, chunk_idx: usize) -> Result<(), std::io::Error> {
-        if self.cancel.load(Ordering::Relaxed) {
+    fn ensure_open_file<'a>(&self, st: &'a mut SharedRangeState) -> Result<&'a mut File, std::io::Error> {
+        if st.file.is_none() {
+            let target = if st.promoted { &self.final_path } else { &self.part_path };
+            let f = if st.promoted {
+                File::open(target)?
+            } else {
+                OpenOptions::new().read(true).write(true).open(target)?
+            };
+            st.file = Some(f);
+        }
+        Ok(st.file.as_mut().unwrap())
+    }
+
+    /// Returns `Ok(true)` if chunk is available, `Ok(false)` on clean EOF (HTTP 416 / past end).
+    fn ensure_chunk(&self, chunk_idx: usize) -> Result<bool, std::io::Error> {
+        if self.cancel.load(Ordering::Acquire) {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
 
-        let (already_done, url, total_len) = {
+        let (already_done, url, total_len, expected_mime, promoted, full_eof) = {
             let st = self.state.lock().unwrap();
-            let done = chunk_idx < st.chunks_done.len() && st.chunks_done[chunk_idx];
-            (done, st.stream_url.clone(), st.content_length)
+            let done = st.promoted || (chunk_idx < st.chunks_done.len() && st.chunks_done[chunk_idx]);
+            (
+                done,
+                st.stream_url.clone(),
+                st.content_length,
+                st.mime_type.clone(),
+                st.promoted,
+                st.full_response_eof,
+            )
         };
         if already_done {
-            return Ok(());
+            return Ok(true);
+        }
+        if promoted || full_eof {
+            return Ok(false);
         }
 
         let start = chunk_idx as u64 * CHUNK_SIZE;
+        if total_len > 0 && start >= total_len {
+            return Ok(false);
+        }
         let end = if total_len > 0 {
             (start + CHUNK_SIZE - 1).min(total_len.saturating_sub(1))
         } else {
@@ -145,33 +192,89 @@ impl HttpRangeMediaSource {
         let mut refreshed = false;
 
         loop {
-            if self.cancel.load(Ordering::Relaxed) {
+            if self.cancel.load(Ordering::Acquire) {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
             }
             let http = self.http.clone();
             let req_url = current_url.clone();
             let range_hdr = format!("bytes={start}-{end}");
+            let cancel_poll = self.cancel.clone();
 
             let fetch_res = self.rt.block_on(async move {
-                let resp = http.get(&req_url).header(RANGE, range_hdr).send().await?;
-                let status = resp.status();
-                let content_range = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_RANGE)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-                if status.as_u16() == 403 || status.as_u16() == 410 {
-                    return Ok::<_, reqwest::Error>((status.as_u16(), content_range, None));
+                let fut = async move {
+                    let resp = http
+                        .get(&req_url)
+                        .timeout(Duration::from_secs(12))
+                        .header(RANGE, range_hdr)
+                        .send()
+                        .await?;
+                    let status = resp.status();
+                    let content_range = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let code = status.as_u16();
+                    if code == 403 || code == 410 || code == 416 || (!status.is_success() && code != 206) {
+                        return Ok::<_, reqwest::Error>((code, content_range, None));
+                    }
+                    let data = resp.bytes().await?;
+                    Ok((code, content_range, Some(data)))
+                };
+                tokio::select! {
+                    r = fut => Some(r),
+                    _ = async move {
+                        while !cancel_poll.load(Ordering::Acquire) {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    } => None,
                 }
-                if !status.is_success() && status.as_u16() != 206 {
-                    return Ok((status.as_u16(), content_range, None));
-                }
-                let data = resp.bytes().await?;
-                Ok((status.as_u16(), content_range, Some(data)))
             });
 
+            let Some(fetch_res) = fetch_res else {
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+            };
+
             match fetch_res {
-                Ok((code, content_range, Some(bytes))) => {
+                Ok((416, _, None)) => {
+                    return Ok(false);
+                }
+                Ok((200, _, Some(bytes))) => {
+                    // Only accept 200 OK on chunk 0 (writing full body at offset > 0 would corrupt)
+                    if chunk_idx != 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "server ignored Range header (HTTP 200 on non-zero chunk)",
+                        ));
+                    }
+                    let mut st = self.state.lock().unwrap();
+                    let len = bytes.len() as u64;
+                    st.content_length = len;
+                    st.full_response_eof = true;
+                    let f = self.ensure_open_file(&mut st)?;
+                    f.seek(SeekFrom::Start(0))?;
+                    f.write_all(&bytes)?;
+                    f.flush()?;
+                    self.buffered_bytes.fetch_add(len, Ordering::Relaxed);
+                    st.chunks_done = vec![true];
+                    // Drop handle BEFORE rename on Windows!
+                    st.file.take();
+                    let mime = st.mime_type.clone();
+                    if promote_file(&self.part_path, &self.final_path) {
+                        st.promoted = true;
+                        drop(st);
+                        let _ = self.cache.register_audio_file(
+                            &self.track_uri,
+                            &self.final_rel,
+                            &mime,
+                            len,
+                            self.pin_on_complete,
+                            self.budget_bytes,
+                        );
+                    }
+                    return Ok(len > 0);
+                }
+                Ok((206, content_range, Some(bytes))) => {
                     let mut st = self.state.lock().unwrap();
                     if st.content_length == 0 {
                         if let Some(cr) = content_range {
@@ -182,27 +285,38 @@ impl HttpRangeMediaSource {
                                     st.chunks_done.resize(nc, false);
                                 }
                             }
-                        } else if code == 200 {
-                            st.content_length = bytes.len() as u64;
-                            st.chunks_done.resize(1, false);
                         }
                     }
+                    let expected_len = if st.content_length > 0 {
+                        (st.content_length.saturating_sub(start)).min(CHUNK_SIZE)
+                    } else {
+                        bytes.len() as u64
+                    };
+                    if (bytes.len() as u64) < expected_len {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            format!("short range read: got {} expected {}", bytes.len(), expected_len),
+                        ));
+                    }
+
                     if chunk_idx >= st.chunks_done.len() {
                         st.chunks_done.resize(chunk_idx + 1, false);
                     }
-                    st.file.seek(SeekFrom::Start(start))?;
-                    st.file.write_all(&bytes)?;
+                    let f = self.ensure_open_file(&mut st)?;
+                    f.seek(SeekFrom::Start(start))?;
+                    f.write_all(&bytes)?;
+                    let _ = f.flush();
                     st.chunks_done[chunk_idx] = true;
                     self.buffered_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
 
-                    // Promote atomically once all chunks have landed
-                    if !st.promoted && !st.chunks_done.is_empty() && st.chunks_done.iter().all(|&d| d) {
-                        let _ = st.file.flush();
-                        st.promoted = true;
+                    if !st.promoted && st.content_length > 0 && st.chunks_done.iter().all(|&d| d) {
+                        // CRITICAL Windows fix: close OS file handle BEFORE rename!
+                        st.file.take();
                         let total = st.content_length;
                         let mime = st.mime_type.clone();
-                        drop(st);
-                        if std::fs::rename(&self.part_path, &self.final_path).is_ok() {
+                        if promote_file(&self.part_path, &self.final_path) {
+                            st.promoted = true;
+                            drop(st);
                             let _ = self.cache.register_audio_file(
                                 &self.track_uri,
                                 &self.final_rel,
@@ -213,17 +327,28 @@ impl HttpRangeMediaSource {
                             );
                         }
                     }
-                    return Ok(());
+                    return Ok(true);
                 }
                 Ok((403 | 410, _, None)) if !refreshed => {
-                    // Mid-stream URL expiry — re-resolve fresh URL in place
                     refreshed = true;
                     tracing::warn!("HTTP 403/410 mid-stream for {}, refreshing URL", self.video_id);
-                    let fresh = self.rt.block_on(
-                        self.resolver.resolve_fresh(&self.video_id, self.prefer_opus),
-                    );
+                    let fresh = self
+                        .rt
+                        .block_on(self.resolver.resolve_fresh(&self.video_id, self.prefer_opus));
                     match fresh {
                         Ok(s) => {
+                            // Verify format & length parity before stitching onto existing .part file
+                            let mime_ok = s.mime_type == expected_mime
+                                || (s.mime_type.contains("webm") && expected_mime.contains("webm"))
+                                || (s.mime_type.contains("mp4") && expected_mime.contains("mp4"));
+                            let len_ok = total_len == 0
+                                || s.content_length.map(|l| l == total_len).unwrap_or(true);
+                            if !mime_ok || !len_ok {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "refreshed stream format or length mismatch",
+                                ));
+                            }
                             current_url = s.url.clone();
                             self.state.lock().unwrap().stream_url = s.url;
                             continue;
@@ -242,12 +367,17 @@ impl HttpRangeMediaSource {
                 Err(e) => {
                     if !refreshed {
                         refreshed = true;
-                        if let Ok(s) = self.rt.block_on(
-                            self.resolver.resolve_fresh(&self.video_id, self.prefer_opus),
-                        ) {
-                            current_url = s.url.clone();
-                            self.state.lock().unwrap().stream_url = s.url;
-                            continue;
+                        if let Ok(s) = self
+                            .rt
+                            .block_on(self.resolver.resolve_fresh(&self.video_id, self.prefer_opus))
+                        {
+                            let len_ok = total_len == 0
+                                || s.content_length.map(|l| l == total_len).unwrap_or(true);
+                            if len_ok {
+                                current_url = s.url.clone();
+                                self.state.lock().unwrap().stream_url = s.url;
+                                continue;
+                            }
                         }
                     }
                     return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, e));
@@ -257,6 +387,16 @@ impl HttpRangeMediaSource {
     }
 }
 
+/// Promotes `.part` -> final cache path safely on Windows (handles existing destination).
+fn promote_file(part: &PathBuf, final_path: &PathBuf) -> bool {
+    if final_path.exists() {
+        // Another concurrent load already promoted this content-addressed blob cleanly
+        let _ = std::fs::remove_file(part);
+        return true;
+    }
+    std::fs::rename(part, final_path).is_ok()
+}
+
 impl Read for HttpRangeMediaSource {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let total = self.state.lock().unwrap().content_length;
@@ -264,18 +404,35 @@ impl Read for HttpRangeMediaSource {
             return Ok(0);
         }
         let chunk_idx = (self.cursor / CHUNK_SIZE) as usize;
-        self.ensure_chunk(chunk_idx)?;
+        if !self.ensure_chunk(chunk_idx)? {
+            return Ok(0);
+        }
 
-        let chunk_end = ((chunk_idx as u64 + 1) * CHUNK_SIZE).min(if total > 0 { total } else { u64::MAX });
-        let avail = (chunk_end.saturating_sub(self.cursor)) as usize;
+        let mut st = self.state.lock().unwrap();
+        let total_now = st.content_length;
+        if total_now > 0 && self.cursor >= total_now {
+            return Ok(0);
+        }
+        let chunk_end =
+            ((chunk_idx as u64 + 1) * CHUNK_SIZE).min(if total_now > 0 { total_now } else { u64::MAX });
+        let avail = chunk_end.saturating_sub(self.cursor) as usize;
         let to_read = buf.len().min(avail);
         if to_read == 0 {
             return Ok(0);
         }
 
-        let mut st = self.state.lock().unwrap();
-        st.file.seek(SeekFrom::Start(self.cursor))?;
-        let n = st.file.read(&mut buf[..to_read])?;
+        // Inline open-if-closed so post-promotion reads seamlessly hit final_path
+        if st.file.is_none() {
+            let target = if st.promoted { &self.final_path } else { &self.part_path };
+            st.file = Some(if st.promoted {
+                File::open(target)?
+            } else {
+                OpenOptions::new().read(true).write(true).open(target)?
+            });
+        }
+        let f = st.file.as_mut().unwrap();
+        f.seek(SeekFrom::Start(self.cursor))?;
+        let n = f.read(&mut buf[..to_read])?;
         self.cursor += n as u64;
         Ok(n)
     }
@@ -316,5 +473,28 @@ impl MediaSource for HttpRangeMediaSource {
     fn byte_len(&self) -> Option<u64> {
         let len = self.state.lock().unwrap().content_length;
         if len > 0 { Some(len) } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_promote_file_succeeds_after_handle_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("track.webm.abc123.part");
+        let final_path = dir.path().join("track.webm");
+
+        let mut f = OpenOptions::new().create_new(true).read(true).write(true).open(&part).unwrap();
+        f.write_all(b"opus-bytes").unwrap();
+        f.flush().unwrap();
+        let mut opt = Some(f);
+        opt.take(); // Crucial: release OS handle before rename!
+
+        assert!(promote_file(&part, &final_path));
+        assert!(final_path.exists());
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"opus-bytes");
     }
 }

@@ -4,27 +4,27 @@ use std::sync::{
 };
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Stream, StreamConfig};
+use cpal::{SampleFormat, Stream, StreamConfig};
 use rtrb::{Producer, RingBuffer};
 
-use super::mixer::{DualDeckMixer, RtDspCmd, RtTelemetry};
+use super::mixer::{DualDeckMixer, RtDspCmd, RtTelemetry, StereoFrame};
 use crate::domain::EqConfig;
 use crate::error::CoreError;
 
-/// Persistent `cpal 0.18.2` audio sink keeping the OS output device open continuously
-/// across tracks for true gapless playback.
+/// Persistent `cpal 0.18.2` audio sink keeping the OS output device open continuously.
+/// Deck producers live inside `Arc<Mutex<Producer<StereoFrame>>>` so they can NEVER be
+/// orphaned, dropped, or duplicated across track changes or rapid skips!
 pub struct AudioSink {
     pub sample_rate: u32,
     pub channels: u16,
     _stream: Option<Stream>,
     pub cmd_tx: Mutex<Producer<RtDspCmd>>,
-    pub deck_a_tx: Mutex<Option<Producer<f32>>>,
-    pub deck_b_tx: Mutex<Option<Producer<f32>>>,
+    pub deck_a_tx: Arc<Mutex<Producer<StereoFrame>>>,
+    pub deck_b_tx: Arc<Mutex<Producer<StereoFrame>>>,
     pub telemetry: Arc<RtTelemetry>,
     pub device_failed: Arc<AtomicBool>,
 }
 
-// Stream on Windows WASAPI is owned by AudioSink inside a dedicated Mutex/Arc and never shared unsafely
 unsafe impl Send for AudioSink {}
 unsafe impl Sync for AudioSink {}
 
@@ -40,12 +40,13 @@ impl AudioSink {
 
         let sample_rate = supported.sample_rate();
         let channels = supported.channels();
+        let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
 
-        // 2.0-second stereo f32 PCM ring buffer per deck
-        let ring_cap = (sample_rate as usize) * 2 * 2;
-        let (a_tx, a_rx) = RingBuffer::<f32>::new(ring_cap);
-        let (b_tx, b_rx) = RingBuffer::<f32>::new(ring_cap);
+        // 2.0-second atomic stereo frame ring buffer per deck
+        let ring_cap = (sample_rate as usize) * 2;
+        let (a_tx, a_rx) = RingBuffer::<StereoFrame>::new(ring_cap);
+        let (b_tx, b_rx) = RingBuffer::<StereoFrame>::new(ring_cap);
         let (cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(128);
 
         let telemetry = Arc::new(RtTelemetry::default());
@@ -55,20 +56,56 @@ impl AudioSink {
         let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, telemetry.clone(), sample_rate, initial_eq);
         let ch_count = channels as usize;
 
-        // cpal 0.18: config passed by value, returns paused stream -> must call stream.play()
-        let stream = device
-            .build_output_stream(
+        let err_fn = move |err| {
+            tracing::error!("cpal output stream error: {err}");
+            failed_flag.store(true, Ordering::Release);
+        };
+
+        // Support F32, I16, and I32 output devices cleanly (Windows WASAPI + Android Oboe + BT HFP)
+        let stream = match sample_format {
+            SampleFormat::F32 => device.build_output_stream(
                 config,
-                move |data: &mut [f32], _| {
-                    mixer.fill_output(data, ch_count);
-                },
-                move |err| {
-                    tracing::error!("cpal output stream error: {err}");
-                    failed_flag.store(true, Ordering::Relaxed);
-                },
+                move |data: &mut [f32], _| mixer.fill_output(data, ch_count),
+                err_fn,
                 None,
-            )
-            .map_err(|e| CoreError::AudioDevice(format!("build_output_stream: {e}")))?;
+            ),
+            SampleFormat::I16 => {
+                let mut tmp: Vec<f32> = Vec::with_capacity(4096);
+                device.build_output_stream(
+                    config,
+                    move |data: &mut [i16], _| {
+                        tmp.resize(data.len(), 0.0);
+                        mixer.fill_output(&mut tmp, ch_count);
+                        for (dst, &src) in data.iter_mut().zip(tmp.iter()) {
+                            *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I32 => {
+                let mut tmp: Vec<f32> = Vec::with_capacity(4096);
+                device.build_output_stream(
+                    config,
+                    move |data: &mut [i32], _| {
+                        tmp.resize(data.len(), 0.0);
+                        mixer.fill_output(&mut tmp, ch_count);
+                        for (dst, &src) in data.iter_mut().zip(tmp.iter()) {
+                            *dst = (src.clamp(-1.0, 1.0) * i32::MAX as f32) as i32;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            other => {
+                return Err(CoreError::AudioDevice(format!(
+                    "unsupported sample format: {other:?}"
+                )));
+            }
+        }
+        .map_err(|e| CoreError::AudioDevice(format!("build_output_stream: {e}")))?;
 
         stream
             .play()
@@ -79,8 +116,8 @@ impl AudioSink {
             channels,
             _stream: Some(stream),
             cmd_tx: Mutex::new(cmd_tx),
-            deck_a_tx: Mutex::new(Some(a_tx)),
-            deck_b_tx: Mutex::new(Some(b_tx)),
+            deck_a_tx: Arc::new(Mutex::new(a_tx)),
+            deck_b_tx: Arc::new(Mutex::new(b_tx)),
             telemetry,
             device_failed,
         })
@@ -92,22 +129,11 @@ impl AudioSink {
         }
     }
 
-    pub fn reset_deck_ring(&self, deck: usize) -> Producer<f32> {
-        let ring_cap = (self.sample_rate as usize) * 2 * 2;
-        let (_tx, _rx) = RingBuffer::<f32>::new(ring_cap);
-        // Existing ring producers are reused safely between sequential deck sessions
+    pub fn deck_producer(&self, deck: usize) -> Arc<Mutex<Producer<StereoFrame>>> {
         if deck == 0 {
-            self.deck_a_tx.lock().unwrap().take().unwrap_or(_tx)
+            self.deck_a_tx.clone()
         } else {
-            self.deck_b_tx.lock().unwrap().take().unwrap_or(_tx)
-        }
-    }
-
-    pub fn return_deck_ring(&self, deck: usize, tx: Producer<f32>) {
-        if deck == 0 {
-            *self.deck_a_tx.lock().unwrap() = Some(tx);
-        } else {
-            *self.deck_b_tx.lock().unwrap() = Some(tx);
+            self.deck_b_tx.clone()
         }
     }
 }

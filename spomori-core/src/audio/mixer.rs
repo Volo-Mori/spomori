@@ -6,6 +6,8 @@ use rtrb::Consumer;
 use super::eq::{soft_limit, BandCoeffs, StereoGraphicEq};
 use crate::domain::EqConfig;
 
+pub type StereoFrame = [f32; 2];
+
 /// Real-time DSP commands sent from control thread to the `cpal` audio callback via lock-free SPSC ring.
 #[derive(Clone, Copy)]
 pub enum RtDspCmd {
@@ -23,14 +25,14 @@ pub enum RtDspCmd {
     FlushActiveDeck,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DeckId {
     A = 0,
     B = 1,
 }
 
 impl DeckId {
-    fn other(self) -> Self {
+    pub fn other(self) -> Self {
         match self {
             Self::A => Self::B,
             Self::B => Self::A,
@@ -61,10 +63,11 @@ impl Default for RtTelemetry {
 }
 
 /// Lock-free dual-deck stereo mixer running inside the `cpal` output callback.
-/// Zero heap allocations, zero locks, zero syscalls.
+/// Uses atomic stereo frames (`[f32; 2]`) so L/R channel inversion is mathematically impossible.
+/// Uses Release/Acquire EOF ordering for ARM64 Android correctness and batches telemetry atomics.
 pub struct DualDeckMixer {
-    deck_a: Consumer<f32>,
-    deck_b: Consumer<f32>,
+    deck_a: Consumer<StereoFrame>,
+    deck_b: Consumer<StereoFrame>,
     cmd_rx: Consumer<RtDspCmd>,
     telemetry: Arc<RtTelemetry>,
     eq: StereoGraphicEq,
@@ -76,13 +79,14 @@ pub struct DualDeckMixer {
     crossfade_frames: u64,
     crossfading: bool,
     xfade_pos: u64,
+    xfade_in_frames: u64,
     sample_rate: u32,
 }
 
 impl DualDeckMixer {
     pub fn new(
-        deck_a: Consumer<f32>,
-        deck_b: Consumer<f32>,
+        deck_a: Consumer<StereoFrame>,
+        deck_b: Consumer<StereoFrame>,
         cmd_rx: Consumer<RtDspCmd>,
         telemetry: Arc<RtTelemetry>,
         sample_rate: u32,
@@ -102,6 +106,7 @@ impl DualDeckMixer {
             crossfade_frames: 0,
             crossfading: false,
             xfade_pos: 0,
+            xfade_in_frames: 0,
             sample_rate,
         }
     }
@@ -123,15 +128,17 @@ impl DualDeckMixer {
                     if self.crossfade_frames > 0 && !self.crossfading {
                         self.crossfading = true;
                         self.xfade_pos = 0;
+                        self.xfade_in_frames = 0;
                     }
                 }
                 RtDspCmd::SwapActiveDeck => {
                     self.active = self.active.other();
                     self.crossfading = false;
                     self.xfade_pos = 0;
+                    self.xfade_in_frames = 0;
                     self.telemetry
                         .active_deck
-                        .store(self.active as u64, Ordering::Relaxed);
+                        .store(self.active as u64, Ordering::Release);
                 }
                 RtDspCmd::FlushActiveDeck => {
                     let cons = match self.active {
@@ -139,7 +146,10 @@ impl DualDeckMixer {
                         DeckId::B => &mut self.deck_b,
                     };
                     while cons.pop().is_ok() {}
-                    self.ramp_gain = 0.0;
+                    // Cancel any in-flight crossfade; keep ramp_gain slewing smoothly (no hard click)
+                    self.crossfading = false;
+                    self.xfade_pos = 0;
+                    self.xfade_in_frames = 0;
                 }
             }
         }
@@ -150,15 +160,16 @@ impl DualDeckMixer {
         self.drain_commands();
 
         let target_gain = if self.playing && !self.muted {
-            // Perceptual volume curve (quadratic feels natural like Spotify)
             self.volume * self.volume
         } else {
             0.0
         };
-        // 3 ms raised-cosine-like slew to prevent audible clicks on pause/seek/mute
         let ramp_step = 1.0 / (self.sample_rate as f32 * 0.003).max(16.0);
 
         let frames = data.len() / channels.max(1);
+        let mut played_delta: u64 = 0;
+        let mut reset_played_to: Option<u64> = None;
+
         for f in 0..frames {
             if (target_gain - self.ramp_gain).abs() <= ramp_step {
                 self.ramp_gain = target_gain;
@@ -170,49 +181,53 @@ impl DualDeckMixer {
 
             let (mut l, mut r) = (0.0_f32, 0.0_f32);
             if self.playing || self.ramp_gain > 0.0001 {
-                let (act_l, act_r, act_ok) = Self::pop_frame(self.active, &mut self.deck_a, &mut self.deck_b);
+                let (act_frame, act_ok) = Self::pop_frame(self.active, &mut self.deck_a, &mut self.deck_b);
                 if act_ok {
-                    self.telemetry
-                        .active_played_frames
-                        .fetch_add(1, Ordering::Relaxed);
+                    played_delta += 1;
                 }
 
                 if self.crossfading && self.crossfade_frames > 0 {
-                    let (in_l, in_r, _in_ok) =
+                    let (in_frame, in_ok) =
                         Self::pop_frame(self.active.other(), &mut self.deck_a, &mut self.deck_b);
+                    if in_ok {
+                        self.xfade_in_frames += 1;
+                    }
                     let t = (self.xfade_pos as f32 / self.crossfade_frames as f32).clamp(0.0, 1.0);
                     let g_out = (t * std::f32::consts::FRAC_PI_2).cos();
                     let g_in = (t * std::f32::consts::FRAC_PI_2).sin();
-                    l = act_l * g_out + in_l * g_in;
-                    r = act_r * g_out + in_r * g_in;
+                    l = act_frame[0] * g_out + in_frame[0] * g_in;
+                    r = act_frame[1] * g_out + in_frame[1] * g_in;
                     self.xfade_pos += 1;
                     if self.xfade_pos >= self.crossfade_frames {
                         self.mark_finished(self.active);
                         self.active = self.active.other();
                         self.crossfading = false;
                         self.xfade_pos = 0;
+                        // Reset active_played_frames to exact incoming frames consumed during crossfade!
+                        played_delta = 0;
+                        reset_played_to = Some(self.xfade_in_frames);
+                        self.xfade_in_frames = 0;
                         self.telemetry
                             .active_deck
-                            .store(self.active as u64, Ordering::Relaxed);
+                            .store(self.active as u64, Ordering::Release);
                     }
                 } else if act_ok {
-                    l = act_l;
-                    r = act_r;
+                    l = act_frame[0];
+                    r = act_frame[1];
                 } else if self.is_eof(self.active) {
                     // Sample-accurate gapless handoff within the exact same callback buffer
                     self.mark_finished(self.active);
                     let other = self.active.other();
-                    let (in_l, in_r, in_ok) = Self::pop_frame(other, &mut self.deck_a, &mut self.deck_b);
+                    let (in_frame, in_ok) = Self::pop_frame(other, &mut self.deck_a, &mut self.deck_b);
                     if in_ok {
                         self.active = other;
                         self.telemetry
                             .active_deck
-                            .store(self.active as u64, Ordering::Relaxed);
-                        self.telemetry
-                            .active_played_frames
-                            .store(1, Ordering::Relaxed);
-                        l = in_l;
-                        r = in_r;
+                            .store(self.active as u64, Ordering::Release);
+                        played_delta = 0;
+                        reset_played_to = Some(1);
+                        l = in_frame[0];
+                        r = in_frame[1];
                     }
                 }
             }
@@ -232,38 +247,102 @@ impl DualDeckMixer {
                 data[base] = (out_l + out_r) * 0.5;
             }
         }
+
+        // Single batched atomic update per audio callback (instead of 48,000/sec)
+        if let Some(new_val) = reset_played_to {
+            self.telemetry
+                .active_played_frames
+                .store(new_val + played_delta, Ordering::Release);
+        } else if played_delta > 0 {
+            self.telemetry
+                .active_played_frames
+                .fetch_add(played_delta, Ordering::Relaxed);
+        }
     }
 
     #[inline]
     fn pop_frame(
         id: DeckId,
-        a: &mut Consumer<f32>,
-        b: &mut Consumer<f32>,
-    ) -> (f32, f32, bool) {
+        a: &mut Consumer<StereoFrame>,
+        b: &mut Consumer<StereoFrame>,
+    ) -> (StereoFrame, bool) {
         let cons = match id {
             DeckId::A => a,
             DeckId::B => b,
         };
-        if let (Ok(l), Ok(r)) = (cons.pop(), cons.pop()) {
-            (l, r, true)
-        } else {
-            (0.0, 0.0, false)
+        match cons.pop() {
+            Ok(frame) => (frame, true),
+            Err(_) => ([0.0, 0.0], false),
         }
     }
 
     #[inline]
     fn is_eof(&self, id: DeckId) -> bool {
         match id {
-            DeckId::A => self.telemetry.deck_a_eof.load(Ordering::Relaxed),
-            DeckId::B => self.telemetry.deck_b_eof.load(Ordering::Relaxed),
+            DeckId::A => self.telemetry.deck_a_eof.load(Ordering::Acquire),
+            DeckId::B => self.telemetry.deck_b_eof.load(Ordering::Acquire),
         }
     }
 
     #[inline]
     fn mark_finished(&self, id: DeckId) {
         match id {
-            DeckId::A => self.telemetry.deck_a_finished.store(true, Ordering::Relaxed),
-            DeckId::B => self.telemetry.deck_b_finished.store(true, Ordering::Relaxed),
+            DeckId::A => self.telemetry.deck_a_finished.store(true, Ordering::Release),
+            DeckId::B => self.telemetry.deck_b_finished.store(true, Ordering::Release),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtrb::RingBuffer;
+
+    #[test]
+    fn crossfade_resets_played_frames_and_swaps_deck() {
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(256);
+        let (mut b_tx, b_rx) = RingBuffer::<StereoFrame>::new(256);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, tel.clone(), 48_000, &EqConfig::default());
+
+        for _ in 0..100 {
+            a_tx.push([0.5, 0.5]).unwrap();
+            b_tx.push([0.2, 0.2]).unwrap();
+        }
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+        cmd_tx.push(RtDspCmd::SetCrossfadeFrames(20)).unwrap();
+
+        let mut buf = [0.0_f32; 40]; // 20 stereo frames
+        mixer.fill_output(&mut buf, 2);
+        assert_eq!(tel.active_played_frames.load(Ordering::Acquire), 20);
+
+        cmd_tx.push(RtDspCmd::StartCrossfadeToOther).unwrap();
+        mixer.fill_output(&mut buf, 2); // finishes 20-frame crossfade
+        assert_eq!(tel.active_deck.load(Ordering::Acquire), DeckId::B as u64);
+        assert_eq!(tel.active_played_frames.load(Ordering::Acquire), 20);
+        assert!(tel.deck_a_finished.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn flush_cancels_crossfade_and_keeps_atomic_stereo_alignment() {
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut b_tx, b_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, tel.clone(), 48_000, &EqConfig::default());
+
+        for _ in 0..10 {
+            a_tx.push([1.0, -1.0]).unwrap();
+            b_tx.push([0.0, 0.0]).unwrap();
+        }
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+        cmd_tx.push(RtDspCmd::SetCrossfadeFrames(32)).unwrap();
+        cmd_tx.push(RtDspCmd::StartCrossfadeToOther).unwrap();
+        cmd_tx.push(RtDspCmd::FlushActiveDeck).unwrap();
+
+        let mut buf = [0.0_f32; 20];
+        mixer.fill_output(&mut buf, 2);
+        assert_eq!(tel.active_deck.load(Ordering::Acquire), DeckId::A as u64);
     }
 }

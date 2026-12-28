@@ -559,95 +559,36 @@ impl PlaybackEngine {
                 }
             };
 
-            // Open MediaSource (local blob or HTTP Range stream)
-            let (media_source, hint_ext, gain_linear): (
-                Box<dyn symphonia_core::io::MediaSource>,
-                Option<String>,
-                f32,
-            ) = if let Some((path, mime)) = stream_opt {
-                let file = match std::fs::File::open(&path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        engine.handle_playback_failure(format!("Cache read failed: {e}"));
-                        return;
-                    }
-                };
-                let ext = if mime.contains("webm") { "webm" } else { "m4a" };
-                let rg_db = if replaygain_on {
-                    track.replaygain_db.unwrap_or(0.0).clamp(-12.0, 6.0)
-                } else {
-                    0.0
-                };
-                (Box::new(file), Some(ext.into()), db_to_linear(rg_db))
-            } else {
-                let vid = video_id.unwrap();
-                let resolved = match engine.ytm.resolve_stream(&vid, prefer_opus).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        engine.handle_playback_failure(format!("Stream resolve failed: {e}"));
-                        return;
-                    }
-                };
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let ext = if resolved.mime_type.contains("webm") || resolved.mime_type.contains("opus") {
-                    "webm"
-                } else {
-                    "m4a"
-                };
-                let rg_db = if replaygain_on {
-                    resolved
-                        .loudness_db
-                        .map(|l| (-14.0 - l).clamp(-12.0, 6.0))
-                        .or(track.replaygain_db)
-                        .unwrap_or(0.0)
-                } else {
-                    0.0
-                };
-                let src_res = HttpRangeMediaSource::open_remote(
-                    track.uri.clone(),
-                    resolved,
-                    prefer_opus,
-                    budget_bytes,
-                    false,
-                    engine.cache.clone(),
-                    engine.ytm.clone(),
-                    engine.http.clone(),
-                    engine.rt.clone(),
-                    cancel.clone(),
-                );
-                match src_res {
-                    Ok((src, _buf)) => (Box::new(src), Some(ext.into()), db_to_linear(rg_db)),
-                    Err(e) => {
-                        engine.handle_playback_failure(format!("Stream open failed: {e}"));
-                        return;
-                    }
-                }
-            };
-
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-
-            engine.consecutive_errors.store(0, Ordering::Relaxed);
-            sink.send_cmd(RtDspCmd::FlushActiveDeck);
-            sink.telemetry.active_played_frames.store(0, Ordering::Relaxed);
-            sink.telemetry.deck_a_eof.store(false, Ordering::Relaxed);
-            sink.telemetry.deck_a_finished.store(false, Ordering::Relaxed);
-            engine.active_decoded_frames.store(0, Ordering::Relaxed);
-            engine
-                .active_duration_ms
-                .store(track.duration_ms, Ordering::Relaxed);
-
-            let deck_tx = sink.reset_deck_ring(0);
+            let sink_ret = sink.clone();
+            let active_deck_idx = sink.telemetry.active_deck.load(Ordering::Acquire) as usize;
+            let deck_tx_arc = sink.deck_producer(active_deck_idx);
             let output_rate = sink.sample_rate;
             let dec_frames = engine.active_decoded_frames.clone();
             let dur_out = engine.active_duration_ms.clone();
             let eng_codec = engine.clone();
             let cancel_dec = cancel.clone();
-            let sink_ret = sink.clone();
 
+            // Resolve remote stream URL asynchronously (non-blocking),
+            // then open HttpRangeMediaSource inside the dedicated OS decode thread
+            // so Handle::block_on NEVER panics inside a Tokio worker!
+            let remote_resolved = if stream_opt.is_none() {
+                let vid = video_id.unwrap();
+                match engine.ytm.resolve_stream(&vid, prefer_opus).await {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        engine.handle_playback_failure(format!("Stream resolve failed: {e}"));
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+
+            engine.consecutive_errors.store(0, Ordering::Relaxed);
             sink.send_cmd(RtDspCmd::SetPlaying(true));
             {
                 let mut st = engine.state.lock().unwrap();
@@ -669,8 +610,94 @@ impl PlaybackEngine {
                 }
             });
 
-            // Dedicated OS thread for blocking Symphonia decoding + resampling
+            let track_uri_clone = track.uri.clone();
+            let track_rg = track.replaygain_db;
+            let cache_clone = engine.cache.clone();
+            let ytm_clone = engine.ytm.clone();
+            let http_clone = engine.http.clone();
+            let rt_clone = engine.rt.clone();
+            let eng_err = engine.clone();
+
+            // Dedicated OS thread: acquires deck mutex ONLY after previous cancelled decoder exits,
+            // guaranteeing zero stale audio bleed and zero orphaned ring buffers!
             std::thread::spawn(move || {
+                let Ok(mut pcm_tx) = deck_tx_arc.lock() else {
+                    return;
+                };
+                if cancel_dec.load(Ordering::Acquire) {
+                    return;
+                }
+
+                // Flush stale frames atomically before pushing Track N frame 0
+                sink_ret.send_cmd(RtDspCmd::FlushActiveDeck);
+                sink_ret.telemetry.active_played_frames.store(0, Ordering::Release);
+                if active_deck_idx == 0 {
+                    sink_ret.telemetry.deck_a_eof.store(false, Ordering::Release);
+                    sink_ret.telemetry.deck_a_finished.store(false, Ordering::Release);
+                } else {
+                    sink_ret.telemetry.deck_b_eof.store(false, Ordering::Release);
+                    sink_ret.telemetry.deck_b_finished.store(false, Ordering::Release);
+                }
+                dec_frames.store(0, Ordering::Relaxed);
+                dur_out.store(track.duration_ms, Ordering::Relaxed);
+
+                let (media_source, hint_ext, gain_linear): (
+                    Box<dyn symphonia_core::io::MediaSource>,
+                    Option<String>,
+                    f32,
+                ) = if let Some((path, mime)) = stream_opt {
+                    let file = match std::fs::File::open(&path) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            eng_err.handle_playback_failure(format!("Cache read failed: {e}"));
+                            return;
+                        }
+                    };
+                    let ext = if mime.contains("webm") { "webm" } else { "m4a" };
+                    let rg_db = if replaygain_on {
+                        track_rg.unwrap_or(0.0).clamp(-12.0, 6.0)
+                    } else {
+                        0.0
+                    };
+                    (Box::new(file), Some(ext.into()), db_to_linear(rg_db))
+                } else {
+                    let resolved = remote_resolved.unwrap();
+                    let ext = if resolved.mime_type.contains("webm") || resolved.mime_type.contains("opus") {
+                        "webm"
+                    } else {
+                        "m4a"
+                    };
+                    let rg_db = if replaygain_on {
+                        resolved
+                            .loudness_db
+                            .map(|l| (-14.0 - l).clamp(-12.0, 6.0))
+                            .or(track_rg)
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                    match HttpRangeMediaSource::open_remote(
+                        track_uri_clone,
+                        resolved,
+                        prefer_opus,
+                        budget_bytes,
+                        false,
+                        cache_clone,
+                        ytm_clone,
+                        http_clone,
+                        rt_clone,
+                        cancel_dec.clone(),
+                    ) {
+                        Ok((src, _buf)) => (Box::new(src), Some(ext.into()), db_to_linear(rg_db)),
+                        Err(e) => {
+                            if !cancel_dec.load(Ordering::Acquire) {
+                                eng_err.handle_playback_failure(format!("Stream open failed: {e}"));
+                            }
+                            return;
+                        }
+                    }
+                };
+
                 let res = run_decode_loop(
                     media_source,
                     DecodeParams {
@@ -679,7 +706,7 @@ impl PlaybackEngine {
                         start_position_ms: start_ms,
                         gain_linear,
                     },
-                    deck_tx,
+                    &mut pcm_tx,
                     cancel_dec.clone(),
                     dec_frames,
                     dur_out,
@@ -693,8 +720,12 @@ impl PlaybackEngine {
                 if let Err(err) = res {
                     tracing::warn!("decode finished with error: {err}");
                 }
-                if !cancel_dec.load(Ordering::Relaxed) {
-                    sink_ret.telemetry.deck_a_eof.store(true, Ordering::Relaxed);
+                if !cancel_dec.load(Ordering::Acquire) {
+                    if active_deck_idx == 0 {
+                        sink_ret.telemetry.deck_a_eof.store(true, Ordering::Release);
+                    } else {
+                        sink_ret.telemetry.deck_b_eof.store(true, Ordering::Release);
+                    }
                 }
             });
         });
@@ -765,8 +796,10 @@ impl PlaybackEngine {
                     .media_controls
                     .set_playback(PlaybackStatus::Playing, pos_ms, dur_ms);
 
-                // Auto-advance cleanly on track end
-                if sink.telemetry.deck_a_finished.swap(false, Ordering::Relaxed) {
+                // Auto-advance cleanly on track end (supports both Deck A & Deck B)
+                let finished = sink.telemetry.deck_a_finished.swap(false, Ordering::AcqRel)
+                    || sink.telemetry.deck_b_finished.swap(false, Ordering::AcqRel);
+                if finished {
                     let _ = engine.dispatch(PlayerCommand::Next);
                 }
             }

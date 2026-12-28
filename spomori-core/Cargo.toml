@@ -46,6 +46,8 @@ symphonia-codec-aac.workspace = true
 symphonia-format-isomp4.workspace = true
 symphonia-format-ogg.workspace = true
 symphonia-format-mkv.workspace = true
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rustypipe.workspace = true
 
 [dev-dependencies]

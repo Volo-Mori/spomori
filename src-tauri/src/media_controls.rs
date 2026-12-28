@@ -126,6 +126,7 @@ mod impl_mod {
     pub struct SystemMediaControls;
 
     impl SystemMediaControls {
+        #[allow(dead_code)]
         pub fn attach(&self, _hwnd: Option<*mut std::ffi::c_void>, _engine: Arc<PlaybackEngine>) {}
     }
 

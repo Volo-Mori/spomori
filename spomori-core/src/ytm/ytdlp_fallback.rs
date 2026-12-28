@@ -1,9 +1,14 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use serde::Deserialize;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tokio::process::Command;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::domain::ResolvedStream;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::error::CoreError;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Deserialize)]
 struct YtDlpFormat {
     url: Option<String>,
@@ -15,6 +20,7 @@ struct YtDlpFormat {
     format_id: Option<String>,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Deserialize)]
 struct YtDlpJson {
     formats: Option<Vec<YtDlpFormat>>,

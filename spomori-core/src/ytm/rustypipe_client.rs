@@ -1,3 +1,5 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod impl_mod {
 use std::path::PathBuf;
 
 use rustypipe::client::{ClientType, RustyPipe};
@@ -7,7 +9,7 @@ use tokio::sync::OnceCell;
 use crate::domain::{ArtistRef, MatchCandidate, ResolvedStream, SearchResults, ShelfItem, Track};
 use crate::error::CoreError;
 
-use super::ytdlp_fallback::parse_expire_param;
+use crate::ytm::ytdlp_fallback::parse_expire_param;
 
 pub struct RustyPipeClient {
     storage_dir: PathBuf,
@@ -259,3 +261,62 @@ impl RustyPipeClient {
         })
     }
 }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod impl_mod {
+    use std::path::PathBuf;
+
+    use crate::domain::{MatchCandidate, ResolvedStream, SearchResults, Track};
+    use crate::error::CoreError;
+
+    /// Pure-Rust mobile stub (avoids `rquickjs-sys` bindings unsupported on Android).
+    /// Streaming on Android runs directly through `InnerTubeFastResolver` (`innertube_fast.rs`).
+    pub struct RustyPipeClient {
+        _storage_dir: PathBuf,
+    }
+
+    impl RustyPipeClient {
+        pub fn new(storage_dir: PathBuf) -> Self {
+            Self {
+                _storage_dir: storage_dir,
+            }
+        }
+
+        pub async fn search_tracks_candidates(
+            &self,
+            _query: &str,
+            _limit: usize,
+        ) -> Result<Vec<MatchCandidate>, CoreError> {
+            Ok(Vec::new())
+        }
+
+        pub async fn search_catalog(
+            &self,
+            _query: &str,
+            _limit: u32,
+        ) -> Result<SearchResults, CoreError> {
+            Ok(SearchResults::default())
+        }
+
+        pub async fn fetch_radio_tracks(
+            &self,
+            _video_id: &str,
+            _limit: usize,
+        ) -> Result<Vec<Track>, CoreError> {
+            Ok(Vec::new())
+        }
+
+        pub async fn resolve_stream(
+            &self,
+            _video_id: &str,
+            _prefer_opus: bool,
+        ) -> Result<ResolvedStream, CoreError> {
+            Err(CoreError::StreamUnavailable(
+                "rustypipe disabled on mobile; using pure-Rust InnerTube fast-path".into(),
+            ))
+        }
+    }
+}
+
+pub use impl_mod::RustyPipeClient;

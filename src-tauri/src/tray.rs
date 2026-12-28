@@ -81,6 +81,7 @@ mod impl_mod {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn show_main_window(_app: &AppHandle) {}
 }
 

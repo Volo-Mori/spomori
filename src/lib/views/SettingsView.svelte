@@ -193,7 +193,7 @@
   }
 </script>
 
-<div class="p-6 overflow-y-auto h-full max-w-3xl space-y-6">
+<div class="p-4 md:p-6 pb-36 md:pb-12 overflow-y-auto h-full max-w-3xl space-y-5 md:space-y-6">
   <h1 class="text-3xl font-extrabold text-white tracking-tight">Settings</h1>
 
   <!-- Spotify Connection -->
@@ -204,26 +204,28 @@
     </div>
 
     {#if library.auth.authenticated}
-      <div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#1db954]/10 border border-[#1db954]/30">
-        <div class="text-sm text-white">
-          Connected as <strong>{library.auth.userName || "Spotify User"}</strong>
-          <span class="text-xs text-[#b3b3b3] ml-2">
-            ({settings?.pathfinderHashCount ?? 109} Pathfinder hashes seeded)
-          </span>
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 rounded-lg bg-[#1db954]/10 border border-[#1db954]/30">
+        <div class="min-w-0">
+          <div class="text-sm text-white font-medium">
+            Connected as <strong>{library.auth.userName || "Spotify User"}</strong>
+          </div>
+          <div class="text-xs text-[#b3b3b3] mt-0.5">
+            {settings?.pathfinderHashCount ?? 109} Pathfinder hashes seeded
+          </div>
         </div>
-        <div class="flex gap-2">
+        <div class="flex gap-2 shrink-0">
           <button
             onclick={async () => {
               const s = await syncSpotify();
               pushToast(`Synced ${s.likedTracks} liked songs`);
             }}
-            class="h-8 px-3 rounded-full bg-[#1db954] text-black text-xs font-bold flex items-center gap-1 cursor-pointer"
+            class="h-8 px-3.5 rounded-full bg-[#1db954] text-black text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <RefreshCw class="w-3.5 h-3.5" /> Sync
           </button>
           <button
             onclick={logout}
-            class="h-8 px-3 rounded-full bg-[#2a2a2a] text-white text-xs flex items-center gap-1 cursor-pointer"
+            class="h-8 px-3.5 rounded-full bg-[#2a2a2a] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <LogOut class="w-3.5 h-3.5" /> Sign Out
           </button>
@@ -291,8 +293,11 @@
       </div>
 
       <div class="space-y-3 text-sm">
-        <label class="flex items-center justify-between gap-4">
-          <span class="text-[#d4d4d4]">Crossfade ({settings.crossfadeSecs.toFixed(1)} s)</span>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-sm">
+            <span class="text-[#d4d4d4]">Crossfade</span>
+            <span class="text-white/75 tabular-nums">{settings.crossfadeSecs.toFixed(1)}s</span>
+          </div>
           <input
             type="range"
             min="0"
@@ -300,9 +305,9 @@
             step="0.5"
             bind:value={settings.crossfadeSecs}
             onchange={saveSettings}
-            class="sp-range w-48"
+            class="sp-range w-full"
           />
-        </label>
+        </div>
 
         <label class="flex items-center justify-between cursor-pointer">
           <span class="text-[#d4d4d4]">Loudness normalization (ReplayGain / -14 LUFS)</span>

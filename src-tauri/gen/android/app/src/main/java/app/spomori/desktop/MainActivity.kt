@@ -9,15 +9,27 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var bridgeAttached = false
   private var hostWebView: WebView? = null
+  private var lastSafeTopDp = 0
+  private var lastSafeBottomDp = 0
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     startPlaybackService()
+    ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+      val d = resources.displayMetrics.density.coerceAtLeast(1f)
+      lastSafeTopDp = (bars.top / d).toInt()
+      lastSafeBottomDp = (bars.bottom / d).toInt()
+      applySafeInsetsToWebView()
+      insets
+    }
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         val wv = hostWebView
@@ -49,10 +61,25 @@ class MainActivity : TauriActivity() {
       bridgeAttached = true
       hostWebView = wv
       wv.addJavascriptInterface(SpomoriJsBridge(this, wv), "SpomoriAndroid")
+      applySafeInsetsToWebView()
+      wv.postDelayed({ applySafeInsetsToWebView() }, 600L)
+      wv.postDelayed({ applySafeInsetsToWebView() }, 1800L)
       return
     }
     if (retriesLeft > 0) {
       root.postDelayed({ attachJsBridgeIfNeeded(retriesLeft - 1) }, 150L)
+    }
+  }
+
+  private fun applySafeInsetsToWebView() {
+    val wv = hostWebView ?: return
+    val top = lastSafeTopDp
+    val bot = lastSafeBottomDp
+    wv.post {
+      wv.evaluateJavascript(
+        "document.documentElement.style.setProperty('--safe-top','${top}px');document.documentElement.style.setProperty('--safe-bottom','${bot}px');",
+        null
+      )
     }
   }
 

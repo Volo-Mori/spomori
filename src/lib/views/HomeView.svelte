@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Heart, RefreshCw, Search, User } from "lucide-svelte";
+  import { Heart, Play, RefreshCw, Search, User } from "lucide-svelte";
   import { api } from "../ipc";
   import { library } from "../stores/library.svelte";
   import { navigate } from "../stores/router.svelte";
@@ -73,11 +73,39 @@
   </div>
 
   <!-- Desktop header -->
-  <div class="hidden md:flex items-center justify-between mb-6">
+  <div class="hidden md:flex items-center justify-between mb-4">
     <h1 class="text-3xl font-extrabold text-white tracking-tight">{greeting}</h1>
     <button onclick={load} class="p-2 rounded-full text-[#a7a7a7] hover:text-white hover:bg-white/10 cursor-pointer" title="Refresh Home">
       <RefreshCw class="w-4 h-4 {loading ? 'animate-spin' : ''}" />
     </button>
+  </div>
+
+  <!-- Desktop 6-card Spotify Quick-Pick Grid -->
+  <div class="hidden md:grid grid-cols-2 lg:grid-cols-3 gap-2.5 mb-7">
+    <button
+      onclick={() => navigate({ view: "liked" })}
+      class="group h-14 bg-white/[0.07] hover:bg-white/[0.15] rounded-[4px] flex items-center gap-3 pr-3 overflow-hidden text-left transition-colors cursor-pointer"
+    >
+      <div class="w-14 h-14 bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] flex items-center justify-center shrink-0">
+        <Heart class="w-5 h-5 text-white fill-white" />
+      </div>
+      <span class="text-sm font-bold text-white truncate flex-1">Liked Songs</span>
+      <span class="w-9 h-9 rounded-full bg-[#1db954] text-black flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg shrink-0">
+        <Play class="w-4 h-4 fill-black ml-0.5" />
+      </span>
+    </button>
+    {#each quickPlaylists.slice(0, 5) as pl (pl.uri)}
+      <button
+        onclick={() => navigate({ view: "playlist", uri: pl.uri })}
+        class="group h-14 bg-white/[0.07] hover:bg-white/[0.15] rounded-[4px] flex items-center gap-3 pr-3 overflow-hidden text-left transition-colors cursor-pointer"
+      >
+        <CachedImage src={pl.artworkUrl} alt={pl.name} rounded="rounded-none" className="w-14 h-14 shrink-0" />
+        <span class="text-sm font-bold text-white truncate flex-1">{pl.name}</span>
+        <span class="w-9 h-9 rounded-full bg-[#1db954] text-black flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg shrink-0">
+          <Play class="w-4 h-4 fill-black ml-0.5" />
+        </span>
+      </button>
+    {/each}
   </div>
 
   <!-- 2-column 8-card Spotify Quick-Pick Grid (mobile) -->

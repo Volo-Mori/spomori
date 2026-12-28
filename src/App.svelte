@@ -155,7 +155,7 @@
 {#if isMiniWindow}
   <MiniPlayer />
 {:else}
-<div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden" style="padding-top: env(safe-area-inset-top);">
+<div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden" style="padding-top: max(env(safe-area-inset-top), var(--safe-top, 0px));">
   <!-- Main Three-Pane Workspace -->
   <div class="flex-1 min-h-0 flex gap-0 md:gap-2 p-0 md:p-2 md:pb-0">
     <Sidebar />
@@ -232,7 +232,7 @@
   <!-- Mobile Bottom Navigation Bar (< 768px, safe-area inset aware, >= 44px touch targets) -->
   <nav
     class="flex md:hidden items-center justify-around bg-[#0b0b0e] border-t border-white/[0.08] px-2 pt-1.5"
-    style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom));"
+    style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom), var(--safe-bottom, 0px));"
     aria-label="Mobile Navigation"
   >
     <button

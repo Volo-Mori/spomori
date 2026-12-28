@@ -19,7 +19,7 @@
   let scope = $derived<TrackScope>(fixedScope ?? { kind: "playlist", uri: uri ?? "" });
   let contextUri = $derived(uri ?? fixedScope?.kind ?? "library");
   let headerTitle = $derived(fixedTitle ?? summary?.name ?? "Playlist");
-  let accent = $derived(summary?.accentHex ?? "#1db954");
+  let accent = $derived(fixedScope?.kind === "liked" ? "#4B39A8" : (summary?.accentHex ?? "#1db954"));
 
   async function load(force = false) {
     if (!uri || fixedScope) return;
@@ -121,7 +121,7 @@
   <!-- Mobile 1:1 Spotify Playlist Header -->
   <div
     class="flex md:hidden flex-col px-4 pt-2 pb-3 shrink-0"
-    style="background: linear-gradient(180deg, {accent}55 0%, #121212 100%);"
+    style="background: linear-gradient(180deg, {accent}aa 0%, #121212 100%);"
   >
     <button onclick={goBack} class="w-10 h-10 -ml-2 flex items-center justify-center text-white cursor-pointer" aria-label="Back">
       <ArrowLeft class="w-6 h-6" />
@@ -165,13 +165,13 @@
     </div>
   </div>
 
-  <!-- Desktop Playlist Header (unchanged) -->
+  <!-- Desktop Playlist Header -->
   <div
     class="hidden md:flex px-6 pt-7 pb-5 items-end gap-5 shrink-0"
-    style="background: linear-gradient(180deg, {accent}33 0%, #121212 100%);"
+    style="background: linear-gradient(180deg, {accent}aa 0%, #121212 100%);"
   >
     {#if fixedScope?.kind === "liked"}
-      <div class="w-40 h-40 shrink-0 rounded-lg bg-gradient-to-br from-[#1db954]/80 via-[#15803d] to-[#0b3d20] shadow-2xl ring-1 ring-white/15 flex items-center justify-center">
+      <div class="w-44 h-44 shrink-0 rounded-lg bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] shadow-2xl flex items-center justify-center">
         <Heart class="w-16 h-16 text-white fill-white drop-shadow-lg" />
       </div>
     {:else}

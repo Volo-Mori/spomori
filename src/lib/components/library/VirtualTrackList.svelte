@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Ban, Clock, Download, Heart, ListEnd, ListPlus, MoreVertical, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
+  import { ArrowDown, ArrowUp, Clock, Heart, MoreVertical, Pin, Play, Search } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -164,7 +164,7 @@
   </div>
 
   <!-- Column Header (Desktop only) -->
-  <div class="hidden md:grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
+  <div class="hidden md:grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_116px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
     <button onclick={() => toggleSort("position")} class="text-center hover:text-white cursor-pointer">#</button>
     <button onclick={() => toggleSort("title")} class="flex items-center gap-1 text-left hover:text-white cursor-pointer">
       Title
@@ -178,8 +178,7 @@
         {#if sortDir === "asc"}<ArrowUp class="w-3 h-3" />{:else}<ArrowDown class="w-3 h-3" />{/if}
       {/if}
     </button>
-    <div></div>
-    <button onclick={() => toggleSort("duration")} class="flex items-center justify-end gap-1 hover:text-white cursor-pointer">
+    <button onclick={() => toggleSort("duration")} class="flex items-center justify-end gap-1 hover:text-white cursor-pointer pr-7">
       <Clock class="w-3.5 h-3.5" />
     </button>
   </div>
@@ -201,12 +200,13 @@
               role="row"
               tabindex="0"
               ondblclick={() => playFromRow(windowOffset + idx, t)}
+              oncontextmenu={(e) => { e.preventDefault(); ui.actionSheetTrack = t; }}
               onmouseenter={() => scheduleHoverPreResolve(t.uri)}
               onmouseleave={cancelHoverPreResolve}
               onkeydown={(e) => {
                 if (e.key === "Enter") playFromRow(windowOffset + idx, t);
               }}
-              class="group flex md:grid md:grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-4 md:px-3 rounded-md hover:bg-white/[0.08] transition-colors"
+              class="group flex md:grid md:grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_116px] items-center gap-3 px-4 md:px-3 rounded-md hover:bg-white/[0.08] transition-colors"
               style="height: {ROW_H}px;"
             >
               <!-- Desktop index / play -->
@@ -254,88 +254,25 @@
 
               <div class="hidden md:block text-xs text-[#a7a7a7] truncate">{t.albumName}</div>
 
-              <div class="hidden md:flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+              <div class="hidden md:flex items-center justify-end gap-2">
                 <button
                   onclick={() => toggleLike(t.uri)}
-                  class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer"
+                  class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer {library.likedUris.has(t.uri) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}"
                   title={library.likedUris.has(t.uri) ? "Unlike" : "Like"}
                 >
                   <Heart class="w-4 h-4 {library.likedUris.has(t.uri) ? 'text-[#1db954] fill-[#1db954]' : ''}" />
                 </button>
+                <span class="text-xs font-mono text-[#a7a7a7] w-10 text-right tabular-nums">
+                  {formatDuration(t.durationMs)}
+                </span>
                 <button
-                  onclick={() => {
-                    sendCmd({ type: "enqueueNext", trackUri: t.uri });
-                    pushToast(`Playing "${t.title}" next`);
-                  }}
-                  class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer"
-                  title="Play next"
+                  onclick={() => (ui.actionSheetTrack = t)}
+                  class="p-1 text-[#b3b3b3] hover:text-white opacity-0 group-hover:opacity-100 cursor-pointer"
+                  title="More options"
+                  aria-label="More options"
                 >
-                  <ListPlus class="w-4 h-4" />
+                  <MoreVertical class="w-4 h-4" />
                 </button>
-                <button
-                  onclick={() => {
-                    sendCmd({ type: "enqueueEnd", trackUri: t.uri });
-                    pushToast(`Added "${t.title}" to end of queue`);
-                  }}
-                  class="p-1 text-[#b3b3b3] hover:text-white cursor-pointer"
-                  title="Add to end of queue"
-                >
-                  <ListEnd class="w-4 h-4" />
-                </button>
-                <button
-                  onclick={async () => {
-                    try {
-                      const n = await api.startRadio(t.uri, true);
-                      pushToast(`Started radio (${n} tracks queued)`);
-                    } catch (e: any) {
-                      pushToast(e?.message ?? "Radio failed", "error");
-                    }
-                  }}
-                  class="p-1 text-[#b3b3b3] hover:text-[#1db954] cursor-pointer"
-                  title="Start Radio / Up Next"
-                >
-                  <Radio class="w-4 h-4" />
-                </button>
-                <button
-                  onclick={async () => {
-                    try {
-                      await api.downloadTrack(t.uri);
-                      pushToast(`Pinned "${t.title}" offline`);
-                      fetchWindow(windowOffset);
-                    } catch (e: any) {
-                      pushToast(e?.message ?? "Download failed", "error");
-                    }
-                  }}
-                  class="p-1 {t.isPinnedAudio ? 'text-[#1db954]' : 'text-[#b3b3b3] hover:text-[#1db954]'} cursor-pointer"
-                  title={t.isPinnedAudio ? "Downloaded offline" : "Download offline"}
-                >
-                  <Download class="w-4 h-4" />
-                </button>
-                <button
-                  onclick={() => (ui.fixMatchTrack = t)}
-                  class="p-1 text-[#b3b3b3] hover:text-[#1db954] cursor-pointer"
-                  title="Rematch / Pick alternate audio source"
-                >
-                  <Wand2 class="w-4 h-4" />
-                </button>
-                <button
-                  onclick={async () => {
-                    try {
-                      await api.banItem("track", t.uri, `${t.title} — ${t.artistsDisplay}`);
-                      pushToast(`Banned "${t.title}" (Universal Trashbin)`);
-                    } catch (e: any) {
-                      pushToast(e?.message ?? "Failed to ban track", "error");
-                    }
-                  }}
-                  class="p-1 text-[#b3b3b3] hover:text-red-400 cursor-pointer"
-                  title="Ban track globally (Trashbin)"
-                >
-                  <Ban class="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <div class="hidden md:block text-xs font-mono text-[#a7a7a7] text-right tabular-nums">
-                {formatDuration(t.durationMs)}
               </div>
             </div>
           {/each}

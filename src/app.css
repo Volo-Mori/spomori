@@ -12,6 +12,8 @@
   --text-muted: #727272;
   --accent: #1db954;
   --accent-hover: #1ed760;
+  --safe-top: 0px;
+  --safe-bottom: 0px;
 }
 
 * {

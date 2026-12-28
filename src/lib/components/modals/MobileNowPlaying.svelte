@@ -14,7 +14,8 @@
   let isLiked = $derived(track ? library.likedUris.has(track.uri) : false);
   let isPlaying = $derived(snap.status === "playing");
   let duration = $derived(Math.max(snap.durationMs, 1));
-  let accent = $derived(track?.accentHex || "#1db954");
+  let artAccent = $state<string | null>(null);
+  let accent = $derived(artAccent || track?.accentHex || "#3b3564");
   let seeking = $state(false);
   let previewMs = $state(0);
   let pos = $derived(seeking ? previewMs : snap.positionMs);
@@ -23,6 +24,31 @@
   let queueView = $state<QueueView | null>(null);
   let queueOpen = $state(false);
   let artSwipeX = 0;
+
+  $effect(() => {
+    const src = track?.artworkUrl;
+    if (!open || !src || typeof Image === "undefined") { artAccent = null; return; }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = 8; c.height = 8;
+        const ctx = c.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, 8, 8);
+        const d = ctx.getImageData(0, 0, 8, 8).data;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+        if (n > 0) {
+          const clamp = (v: number) => Math.max(24, Math.min(155, Math.round((v / n) * 0.72)));
+          artAccent = `rgb(${clamp(r)}, ${clamp(g)}, ${clamp(b)})`;
+        }
+      } catch { artAccent = null; }
+    };
+    img.onerror = () => (artAccent = null);
+    img.src = src;
+  });
 
   $effect(() => {
     const uri = track?.uri;
@@ -59,12 +85,21 @@
     }
     return idx;
   });
+
+  let visibleLyrics = $derived.by(() => {
+    if (!lyrics?.lines?.length) return [];
+    const start = Math.max(0, activeIdx - 1);
+    return lyrics.lines.slice(start, Math.max(start + 6, activeIdx + 5)).map((line, i) => ({
+      text: line.text || "♪",
+      idx: start + i,
+    }));
+  });
 </script>
 
 {#if open && track}
   <div
     class="fixed inset-0 z-50 overflow-y-auto overflow-x-hidden text-white"
-    style="padding-top: max(env(safe-area-inset-top), 14px); padding-bottom: max(env(safe-area-inset-bottom), 20px); background-color: #121212; background-image: linear-gradient(180deg, {accent}88 0%, #121212 82%);"
+    style="padding-top: max(env(safe-area-inset-top), var(--safe-top, 0px), 16px); padding-bottom: max(env(safe-area-inset-bottom), var(--safe-bottom, 0px), 24px); background-color: #121212; background-image: linear-gradient(180deg, {accent} 0%, #121212 72%);"
     role="dialog"
     tabindex="-1"
     aria-label="Now Playing"
@@ -174,23 +209,23 @@
       </div>
     {/if}
 
-    <div class="mx-4 mt-6 rounded-2xl p-4" style="background-color: {accent}cc;">
+    <div class="mx-4 mt-6 rounded-2xl p-4 border border-white/10" style="background-color: {accent};">
       <div class="flex items-center justify-between mb-3">
         <span class="text-[15px] font-bold text-white">Lyrics</span>
         <button onclick={() => { onclose(); onopenCinema(); }} class="w-8 h-8 rounded-full bg-black/30 flex items-center justify-center cursor-pointer" aria-label="Expand lyrics">
           <Maximize2 class="w-4 h-4" />
         </button>
       </div>
-      {#if lyrics?.lines?.length}
+      {#if visibleLyrics.length > 0}
         <div class="space-y-2.5 text-[18px] font-bold leading-snug">
-          {#each lyrics.lines.slice(Math.max(0, activeIdx - 1), Math.max(5, activeIdx + 5)) as line, i}
-            <div class="{Math.max(0, activeIdx - 1) + i === activeIdx ? 'text-white' : 'text-black/65'}">
-              {line.text || "♪"}
+          {#each visibleLyrics as line (line.idx)}
+            <div class="{line.idx === activeIdx ? 'text-white' : line.idx < activeIdx ? 'text-white/45' : 'text-white/70'}">
+              {line.text}
             </div>
           {/each}
         </div>
       {:else}
-        <div class="text-sm text-white/75">Tap expand to search or view lyrics.</div>
+        <div class="text-sm text-white/80">Tap expand to search or view lyrics.</div>
       {/if}
     </div>
   </div>

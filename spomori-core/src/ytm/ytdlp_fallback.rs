@@ -33,15 +33,18 @@ pub async fn resolve_via_ytdlp(
     let url = format!("https://music.youtube.com/watch?v={video_id}");
 
     let mut cmd = Command::new(bin);
+    cmd.kill_on_drop(true);
     cmd.args([
         "-J",
         "--no-playlist",
         "--no-warnings",
+        "--no-check-formats",
+        "--skip-download",
         "-f",
         if prefer_opus {
-            "251/250/bestaudio[acodec=opus]/140/bestaudio[ext=m4a]/bestaudio"
+            "251/250/140/bestaudio"
         } else {
-            "140/bestaudio[ext=m4a]/251/bestaudio"
+            "140/251/bestaudio"
         },
         &url,
     ]);

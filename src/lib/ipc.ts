@@ -163,4 +163,5 @@ export const api = {
   }) => invoke<void>("set_scrobble_credentials", payload),
   toggleMiniPlayer: () => invoke<boolean>("toggle_mini_player"),
   closeMiniPlayer: () => invoke<void>("close_mini_player"),
+  preResolveTrack: (trackUri: string) => invoke<boolean>("pre_resolve_track", { trackUri }),
 };

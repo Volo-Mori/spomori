@@ -642,3 +642,11 @@ pub fn close_mini_player(app: tauri::AppHandle) -> Result<(), IpcError> {
     crate::mini_player::close_mini_player(&app);
     Ok(())
 }
+
+#[tauri::command]
+pub async fn pre_resolve_track(
+    state: State<'_, AppState>,
+    track_uri: String,
+) -> Result<bool, IpcError> {
+    Ok(state.runtime.pre_resolve_track(&track_uri).await?)
+}

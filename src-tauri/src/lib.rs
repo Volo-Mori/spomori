@@ -164,6 +164,7 @@ pub fn run() {
             commands::set_scrobble_credentials,
             commands::toggle_mini_player,
             commands::close_mini_player,
+            commands::pre_resolve_track,
         ])
         .run(tauri::generate_context!())
         .expect("error running Spomori");

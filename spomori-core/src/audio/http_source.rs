@@ -16,8 +16,76 @@ use crate::cache::UnifiedCacheManager;
 use crate::domain::ResolvedStream;
 use crate::ytm::YtmAudioResolver;
 
-const CHUNK_SIZE: u64 = 256 * 1024; // 256 KiB chunks
-pub const PREWARM_BYTES: u64 = 512 * 1024; // First 512 KiB pre-fetched for 0 ms next-track start
+const CHUNK_SIZE: u64 = 64 * 1024; // 64 KiB instant-start sparse chunks
+pub const PREWARM_BYTES: u64 = 256 * 1024; // First 256 KiB pre-fetched for next queued track
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PrewarmMeta {
+    pub video_id: String,
+    pub itag: Option<u32>,
+    pub content_length: u64,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub bytes_len: u64,
+}
+
+fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let total_str = header_val.split('/').nth(1)?.trim();
+    if total_str == "*" {
+        return None;
+    }
+    total_str.parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+fn prewarm_meta_matches(meta: &PrewarmMeta, initial: &ResolvedStream, actual_len: u64) -> bool {
+    if meta.video_id != initial.video_id {
+        return false;
+    }
+    if meta.itag != initial.itag {
+        return false;
+    }
+    if meta.bytes_len != actual_len || actual_len == 0 || actual_len > PREWARM_BYTES {
+        return false;
+    }
+    if let Some(expected_len) = initial.content_length.filter(|&n| n > 0) {
+        if meta.content_length != expected_len {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates and atomically consumes a `.prewarm` + `.prewarm.meta` sidecar pair.
+/// Always deletes both sidecars so stale/mismatched data can never linger or splice.
+pub fn try_consume_prewarm(
+    final_path: &std::path::Path,
+    ext: &str,
+    initial: &ResolvedStream,
+) -> Option<Vec<u8>> {
+    let prewarm_path = final_path.with_extension(format!("{ext}.prewarm"));
+    let meta_path = final_path.with_extension(format!("{ext}.prewarm.meta"));
+    let exists = prewarm_path.exists() || meta_path.exists();
+    if !exists {
+        return None;
+    }
+
+    let meta_raw = std::fs::read(&meta_path).ok();
+    let pw_bytes = std::fs::read(&prewarm_path).ok();
+    let _ = std::fs::remove_file(&prewarm_path);
+    let _ = std::fs::remove_file(&meta_path);
+
+    let (meta_raw, pw_bytes) = (meta_raw?, pw_bytes?);
+    let meta: PrewarmMeta = serde_json::from_slice(&meta_raw).ok()?;
+    if !prewarm_meta_matches(&meta, initial, pw_bytes.len() as u64) {
+        tracing::debug!(
+            "discarded mismatched .prewarm for video_id={} (sidecar={})",
+            initial.video_id,
+            meta.video_id
+        );
+        return None;
+    }
+    Some(pw_bytes)
+}
 
 struct SharedRangeState {
     file: Option<File>,
@@ -66,8 +134,8 @@ impl Drop for HttpRangeMediaSource {
     }
 }
 
-/// Pre-fetches the first 512 KiB of `initial.url` into a deterministic sidecar `.prewarm` file
-/// next to the final cache blob so `HttpRangeMediaSource::open_remote` starts with 0 ms HTTP stall.
+/// Pre-fetches the first 256 KiB of `initial.url` into a fingerprinted `.prewarm` + `.prewarm.meta`
+/// sidecar pair. Requires strict HTTP 206 Partial Content and valid Content-Range total length.
 pub async fn prewarm_first_bytes(
     track_uri: &str,
     initial: &ResolvedStream,
@@ -84,8 +152,17 @@ pub async fn prewarm_first_bytes(
     };
     let (_rel, final_path) = cache.audio_blob_path(track_uri, ext);
     let prewarm_path = final_path.with_extension(format!("{ext}.prewarm"));
-    if prewarm_path.exists() {
-        return true;
+    let meta_path = final_path.with_extension(format!("{ext}.prewarm.meta"));
+    if prewarm_path.exists() && meta_path.exists() {
+        if let Ok(raw) = std::fs::read(&meta_path) {
+            if let Ok(meta) = serde_json::from_slice::<PrewarmMeta>(&raw) {
+                if meta.video_id == initial.video_id && meta.itag == initial.itag {
+                    return true;
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&prewarm_path);
+        let _ = std::fs::remove_file(&meta_path);
     }
     if let Some(parent) = prewarm_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -96,25 +173,70 @@ pub async fn prewarm_first_bytes(
         .unwrap_or(PREWARM_BYTES - 1);
     let resp = match http
         .get(&initial.url)
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(6))
         .header(RANGE, format!("bytes=0-{end}"))
         .send()
         .await
     {
-        Ok(r) if r.status().is_success() || r.status().as_u16() == 206 => r,
+        Ok(r) if r.status().as_u16() == 206 => r,
         _ => return false,
     };
+    let total_len = match resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range_total)
+    {
+        Some(tot) => tot,
+        None => return false,
+    };
+    if let Some(expected) = initial.content_length.filter(|&n| n > 0) {
+        if total_len != expected {
+            return false;
+        }
+    }
+    let etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let last_modified = resp
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
     let Ok(bytes) = resp.bytes().await else {
         return false;
     };
-    if bytes.is_empty() {
+    if bytes.is_empty() || bytes.len() as u64 > PREWARM_BYTES {
         return false;
     }
-    let tmp = final_path.with_extension(format!("{ext}.{}.pwtmp", &uuid::Uuid::new_v4().simple().to_string()[..8]));
-    if std::fs::write(&tmp, &bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &prewarm_path);
-        return true;
+    let meta = PrewarmMeta {
+        video_id: initial.video_id.clone(),
+        itag: initial.itag,
+        content_length: total_len,
+        etag,
+        last_modified,
+        bytes_len: bytes.len() as u64,
+    };
+    let Ok(meta_json) = serde_json::to_vec(&meta) else {
+        return false;
+    };
+    let nonce = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let tmp_data = final_path.with_extension(format!("{ext}.{nonce}.pwtmp"));
+    let tmp_meta = final_path.with_extension(format!("{ext}.{nonce}.pwmtmp"));
+    if std::fs::write(&tmp_data, &bytes).is_ok() && std::fs::write(&tmp_meta, &meta_json).is_ok() {
+        let ok_data = std::fs::rename(&tmp_data, &prewarm_path).is_ok();
+        let ok_meta = std::fs::rename(&tmp_meta, &meta_path).is_ok();
+        if ok_data && ok_meta {
+            return true;
+        }
+        let _ = std::fs::remove_file(&prewarm_path);
+        let _ = std::fs::remove_file(&meta_path);
     }
+    let _ = std::fs::remove_file(&tmp_data);
+    let _ = std::fs::remove_file(&tmp_meta);
     false
 }
 
@@ -160,21 +282,15 @@ impl HttpRangeMediaSource {
 
         let mut chunks_done = vec![false; num_chunks];
         let mut initial_buffered = 0u64;
-        let prewarm_path = final_path.with_extension(format!("{ext}.prewarm"));
-        if prewarm_path.exists() {
-            if let Ok(pw_bytes) = std::fs::read(&prewarm_path) {
-                let _ = std::fs::remove_file(&prewarm_path);
-                if !pw_bytes.is_empty() && pw_bytes.len() as u64 <= PREWARM_BYTES {
-                    let mut f_ref = &file;
-                    if f_ref.seek(SeekFrom::Start(0)).is_ok() && f_ref.write_all(&pw_bytes).is_ok() {
-                        let _ = f_ref.flush();
-                        initial_buffered = pw_bytes.len() as u64;
-                        let full_chunks = (pw_bytes.len() as u64 / CHUNK_SIZE) as usize;
-                        for ci in 0..full_chunks {
-                            if ci < chunks_done.len() {
-                                chunks_done[ci] = true;
-                            }
-                        }
+        if let Some(pw_bytes) = try_consume_prewarm(&final_path, ext, &initial) {
+            let mut f_ref = &file;
+            if f_ref.seek(SeekFrom::Start(0)).is_ok() && f_ref.write_all(&pw_bytes).is_ok() {
+                let _ = f_ref.flush();
+                initial_buffered = pw_bytes.len() as u64;
+                let full_chunks = (pw_bytes.len() as u64 / CHUNK_SIZE) as usize;
+                for ci in 0..full_chunks {
+                    if ci < chunks_done.len() {
+                        chunks_done[ci] = true;
                     }
                 }
             }
@@ -571,5 +687,86 @@ mod tests {
         assert!(final_path.exists());
         assert!(!part.exists());
         assert_eq!(std::fs::read(&final_path).unwrap(), b"opus-bytes");
+    }
+
+    fn test_stream(video_id: &str, itag: Option<u32>, content_length: Option<u64>) -> ResolvedStream {
+        ResolvedStream {
+            video_id: video_id.into(),
+            url: "https://example.invalid/audio".into(),
+            mime_type: "audio/webm".into(),
+            content_length,
+            bitrate_kbps: 128,
+            itag,
+            loudness_db: None,
+            expires_at_unix_ms: i64::MAX,
+            source_backend: "test",
+        }
+    }
+
+    fn seed_prewarm(final_path: &std::path::Path, meta: &PrewarmMeta, data: &[u8]) {
+        std::fs::write(final_path.with_extension("webm.prewarm"), data).unwrap();
+        std::fs::write(
+            final_path.with_extension("webm.prewarm.meta"),
+            serde_json::to_vec(meta).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn prewarm_accepts_matching_fingerprint_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let final_path = dir.path().join("track.webm");
+        let data = vec![0x42u8; 64];
+        let meta = PrewarmMeta {
+            video_id: "vid1".into(),
+            itag: Some(251),
+            content_length: 100_000,
+            etag: Some("\"abc\"".into()),
+            last_modified: None,
+            bytes_len: data.len() as u64,
+        };
+        seed_prewarm(&final_path, &meta, &data);
+
+        let got = try_consume_prewarm(&final_path, "webm", &test_stream("vid1", Some(251), Some(100_000)));
+        assert_eq!(got, Some(data));
+        assert!(!final_path.with_extension("webm.prewarm").exists());
+        assert!(!final_path.with_extension("webm.prewarm.meta").exists());
+    }
+
+    #[test]
+    fn prewarm_discards_mismatched_video_id_itag_or_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let final_path = dir.path().join("track.webm");
+        let data = vec![0x99u8; 32];
+        let meta = PrewarmMeta {
+            video_id: "vid_old".into(),
+            itag: Some(251),
+            content_length: 100_000,
+            etag: None,
+            last_modified: None,
+            bytes_len: data.len() as u64,
+        };
+
+        // Mismatched video_id (e.g. after Fix Match)
+        seed_prewarm(&final_path, &meta, &data);
+        assert!(try_consume_prewarm(&final_path, "webm", &test_stream("vid_new", Some(251), Some(100_000))).is_none());
+        assert!(!final_path.with_extension("webm.prewarm").exists());
+
+        // Mismatched itag
+        seed_prewarm(&final_path, &meta, &data);
+        assert!(try_consume_prewarm(&final_path, "webm", &test_stream("vid_old", Some(140), Some(100_000))).is_none());
+        assert!(!final_path.with_extension("webm.prewarm.meta").exists());
+
+        // Mismatched content_length
+        seed_prewarm(&final_path, &meta, &data);
+        assert!(try_consume_prewarm(&final_path, "webm", &test_stream("vid_old", Some(251), Some(200_000))).is_none());
+        assert!(!final_path.with_extension("webm.prewarm").exists());
+    }
+
+    #[test]
+    fn parses_content_range_total_strictly() {
+        assert_eq!(parse_content_range_total("bytes 0-65535/1234567"), Some(1_234_567));
+        assert_eq!(parse_content_range_total("bytes 0-65535/*"), None);
+        assert_eq!(parse_content_range_total("bytes 0-0/0"), None);
     }
 }

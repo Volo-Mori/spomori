@@ -33,7 +33,7 @@ use engine::PlaybackEngine;
 use error::CoreError;
 use lyrics::LyricsService;
 use matcher::SmartMatcher;
-use ports::{CatalogProvider, MediaControlsPort, SecureStore};
+use ports::{AudioResolver, CatalogProvider, MediaControlsPort, SecureStore};
 use spotify::SpotifyCatalogClient;
 use ytm::YtmAudioResolver;
 
@@ -413,6 +413,26 @@ impl SpomoriRuntime {
 
     pub fn get_wrapped_stats(&self, range: &str) -> Result<WrappedStats, CoreError> {
         self.db.read(|c| extras_repo::get_wrapped_stats(c, range))
+    }
+
+    /// Lightweight hover pre-resolve (populates match + expire-aware URL cache with zero playback side effects).
+    pub async fn pre_resolve_track(&self, track_uri: &str) -> Result<bool, CoreError> {
+        if track_uri.starts_with("local://") {
+            return Ok(true);
+        }
+        if self.cache.lookup_audio_file(track_uri)?.is_some() {
+            return Ok(true);
+        }
+        let Some(track) = self.db.read(|c| tracks_repo::get_track(c, track_uri))? else {
+            return Ok(false);
+        };
+        if self.db.read(|c| extras_repo::is_track_banned(c, &track))? {
+            return Ok(false);
+        }
+        let prefer_opus = self.get_settings().map(|s| s.prefer_opus).unwrap_or(true);
+        let matched = self.matcher.resolve_or_match(&track).await?;
+        let _ = self.ytm.resolve_stream(&matched.ytm_video_id, prefer_opus).await?;
+        Ok(true)
     }
 }
 

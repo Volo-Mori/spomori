@@ -12,9 +12,10 @@
   import FixMatchModal from "./lib/components/modals/FixMatchModal.svelte";
   import ImporterModal from "./lib/components/modals/ImporterModal.svelte";
   import QuickJumpModal from "./lib/components/modals/QuickJumpModal.svelte";
+  import ShortcutsModal from "./lib/components/modals/ShortcutsModal.svelte";
   import { api } from "./lib/ipc";
   import { initLibraryStore, library } from "./lib/stores/library.svelte";
-  import { initPlayerStore, sendCmd } from "./lib/stores/player.svelte";
+  import { initPlayerStore, player, sendCmd } from "./lib/stores/player.svelte";
   import { currentRoute, navigate } from "./lib/stores/router.svelte";
   import { initUiEvents, ui } from "./lib/stores/ui.svelte";
   import AlbumView from "./lib/views/AlbumView.svelte";
@@ -30,6 +31,7 @@
   let route = $derived(currentRoute());
   let cinemaOpen = $state(false);
   let bookmarksOpen = $state(false);
+  let shortcutsOpen = $state(false);
 
   onMount(() => {
     initPlayerStore();
@@ -63,6 +65,23 @@
         ui.fixMatchTrack = null;
         cinemaOpen = false;
         bookmarksOpen = false;
+        shortcutsOpen = false;
+        return;
+      }
+      if (!inInput && e.key === "?") {
+        e.preventDefault();
+        shortcutsOpen = !shortcutsOpen;
+        return;
+      }
+      if (!inInput && e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        sendCmd({ type: "setMute", muted: !player.snapshot.muted });
+        return;
+      }
+      if (!inInput && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const delta = e.key === "ArrowRight" ? 5000 : -5000;
+        sendCmd({ type: "seek", positionMs: Math.max(0, player.snapshot.positionMs + delta) });
         return;
       }
       if (!inInput && e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -161,6 +180,7 @@
   <EqPanel />
   <CinemaOverlay open={cinemaOpen} onclose={() => (cinemaOpen = false)} />
   <BookmarksPanel open={bookmarksOpen} onclose={() => (bookmarksOpen = false)} />
+  <ShortcutsModal open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
   <ToastHost />
 </div>
 {/if}

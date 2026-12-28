@@ -1,3 +1,4 @@
+pub mod innertube_fast;
 pub mod rustypipe_client;
 pub mod ytdlp_fallback;
 
@@ -13,6 +14,7 @@ use crate::domain::{MatchCandidate, ResolvedStream, SearchResults};
 use crate::error::CoreError;
 use crate::ports::AudioResolver;
 
+use innertube_fast::InnerTubeFastResolver;
 use rustypipe_client::RustyPipeClient;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +82,7 @@ impl SessionCircuitBreaker {
 }
 
 pub struct YtmAudioResolver {
+    fast: InnerTubeFastResolver,
     rp: RustyPipeClient,
     url_cache: Mutex<LruCache<String, ResolvedStream>>,
     rp_breaker: Mutex<SessionCircuitBreaker>,
@@ -89,8 +92,9 @@ pub struct YtmAudioResolver {
 impl YtmAudioResolver {
     pub fn new(storage_dir: PathBuf, ytdlp_path: Option<String>) -> Self {
         Self {
+            fast: InnerTubeFastResolver::new(),
             rp: RustyPipeClient::new(storage_dir),
-            url_cache: Mutex::new(LruCache::new(NonZeroUsize::new(256).unwrap())),
+            url_cache: Mutex::new(LruCache::new(NonZeroUsize::new(512).unwrap())),
             rp_breaker: Mutex::new(SessionCircuitBreaker::new()),
             ytdlp_path: Mutex::new(ytdlp_path),
         }
@@ -105,6 +109,7 @@ impl YtmAudioResolver {
     }
 
     pub fn reset_rustypipe_breaker(&self) -> ResolverStatus {
+        self.fast.reset_cooldowns();
         let mut b = self.rp_breaker.lock().unwrap();
         b.reset();
         b.status()
@@ -132,6 +137,17 @@ impl YtmAudioResolver {
         prefer_opus: bool,
     ) -> Result<ResolvedStream, CoreError> {
         self.invalidate_url(video_id);
+
+        // 1. Pure-Rust InnerTube fast-path (~150-350 ms, zero subprocess spawn, Android M3 ready)
+        if let Ok(stream) = self.fast.resolve_direct(video_id, prefer_opus).await {
+            self.url_cache
+                .lock()
+                .unwrap()
+                .put(video_id.to_string(), stream.clone());
+            return Ok(stream);
+        }
+
+        // 2. RustyPipe extractor fallback (with session circuit breaker)
         let rp_bypassed = self.rp_breaker.lock().unwrap().is_bypassed();
         if !rp_bypassed {
             match self.rp.resolve_stream(video_id, prefer_opus).await {
@@ -151,7 +167,7 @@ impl YtmAudioResolver {
             }
         }
 
-        // Desktop yt-dlp fallback (direct fast-path once session breaker is tripped)
+        // 3. Desktop yt-dlp fallback (fast flags + kill_on_drop)
         let custom_path = self.ytdlp_path.lock().unwrap().clone();
         let stream =
             ytdlp_fallback::resolve_via_ytdlp(video_id, prefer_opus, custom_path.as_deref())
@@ -183,7 +199,8 @@ impl AudioResolver for YtmAudioResolver {
         {
             let mut cache = self.url_cache.lock().unwrap();
             if let Some(hit) = cache.get(video_id) {
-                if hit.expires_at_unix_ms > now + 60_000 {
+                // 5-minute safety margin before YouTube expire= timestamp
+                if hit.expires_at_unix_ms > now + 300_000 {
                     return Ok(hit.clone());
                 }
             }

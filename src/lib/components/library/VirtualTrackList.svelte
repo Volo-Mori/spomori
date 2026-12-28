@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Clock, Download, Heart, ListEnd, ListPlus, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
+  import { ArrowDown, ArrowUp, Ban, Clock, Download, Heart, ListEnd, ListPlus, Pin, Play, Radio, Search, Wand2 } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -28,6 +28,27 @@
 
   let containerEl = $state<HTMLDivElement | null>(null);
   let filter = $state("");
+  let pendingPlayUri = $state<string | null>(null);
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  let preResolving = false;
+
+  function scheduleHoverPreResolve(uri: string) {
+    if (hoverTimer) clearTimeout(hoverTimer);
+    if (uri.startsWith("local://") || preResolving) return;
+    hoverTimer = setTimeout(() => {
+      preResolving = true;
+      api.preResolveTrack(uri).catch(() => {}).finally(() => {
+        preResolving = false;
+      });
+    }, 350);
+  }
+
+  function cancelHoverPreResolve() {
+    if (hoverTimer) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+  }
   let sortBy = $state<SortField>("position");
   let sortDir = $state<SortDir>("asc");
   let totalCount = $state(0);
@@ -94,6 +115,7 @@
   }
 
   async function playFromRow(globalIdx: number, track: Track) {
+    pendingPlayUri = track.uri;
     try {
       if (scope.kind === "playlist") {
         const uris = await api.getPlaylistTrackUris(scope.uri);
@@ -117,6 +139,10 @@
       });
     } catch {
       await sendCmd({ type: "playTrack", trackUri: track.uri });
+    } finally {
+      setTimeout(() => {
+        if (pendingPlayUri === track.uri) pendingPlayUri = null;
+      }, 600);
     }
   }
 </script>
@@ -138,7 +164,7 @@
   </div>
 
   <!-- Column Header -->
-  <div class="grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_196px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
+  <div class="grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-6 h-9 border-b border-white/[0.08] text-xs font-medium text-[#a7a7a7] uppercase tracking-wider shrink-0">
     <button onclick={() => toggleSort("position")} class="text-center hover:text-white cursor-pointer">#</button>
     <button onclick={() => toggleSort("title")} class="flex items-center gap-1 text-left hover:text-white cursor-pointer">
       Title
@@ -175,20 +201,26 @@
               role="row"
               tabindex="0"
               ondblclick={() => playFromRow(windowOffset + idx, t)}
+              onmouseenter={() => scheduleHoverPreResolve(t.uri)}
+              onmouseleave={cancelHoverPreResolve}
               onkeydown={(e) => {
                 if (e.key === "Enter") playFromRow(windowOffset + idx, t);
               }}
-              class="group grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_196px_64px] items-center gap-3 px-3 rounded-md hover:bg-white/[0.08] transition-colors"
+              class="group grid grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_224px_64px] items-center gap-3 px-3 rounded-md hover:bg-white/[0.08] transition-colors"
               style="height: {ROW_H}px;"
             >
               <button
                 onclick={() => playFromRow(windowOffset + idx, t)}
                 class="flex items-center justify-center text-sm text-[#a7a7a7] cursor-pointer"
               >
-                <span class="group-hover:hidden {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954] font-semibold' : ''}">
-                  {windowOffset + idx + 1}
-                </span>
-                <Play class="w-4 h-4 fill-white text-white hidden group-hover:block" />
+                {#if pendingPlayUri === t.uri || (player.snapshot.currentTrack?.uri === t.uri && player.snapshot.status === "buffering")}
+                  <span class="w-3.5 h-3.5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full animate-spin"></span>
+                {:else}
+                  <span class="group-hover:hidden {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954] font-semibold' : ''}">
+                    {windowOffset + idx + 1}
+                  </span>
+                  <Play class="w-4 h-4 fill-white text-white hidden group-hover:block" />
+                {/if}
               </button>
 
               <div class="flex items-center gap-3 min-w-0">
@@ -272,6 +304,20 @@
                   title="Rematch / Pick alternate audio source"
                 >
                   <Wand2 class="w-4 h-4" />
+                </button>
+                <button
+                  onclick={async () => {
+                    try {
+                      await api.banItem("track", t.uri, `${t.title} — ${t.artistsDisplay}`);
+                      pushToast(`Banned "${t.title}" (Universal Trashbin)`);
+                    } catch (e: any) {
+                      pushToast(e?.message ?? "Failed to ban track", "error");
+                    }
+                  }}
+                  class="p-1 text-[#b3b3b3] hover:text-red-400 cursor-pointer"
+                  title="Ban track globally (Trashbin)"
+                >
+                  <Ban class="w-3.5 h-3.5" />
                 </button>
               </div>
 

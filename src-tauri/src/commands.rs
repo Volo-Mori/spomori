@@ -630,7 +630,7 @@ pub fn set_scrobble_credentials(
 }
 
 #[tauri::command]
-pub fn toggle_mini_player(app: tauri::AppHandle) -> Result<bool, IpcError> {
+pub async fn toggle_mini_player(app: tauri::AppHandle) -> Result<bool, IpcError> {
     crate::mini_player::toggle_mini_player(&app).map_err(|e| IpcError {
         code: "mini_player".into(),
         message: e,
@@ -638,7 +638,7 @@ pub fn toggle_mini_player(app: tauri::AppHandle) -> Result<bool, IpcError> {
 }
 
 #[tauri::command]
-pub fn close_mini_player(app: tauri::AppHandle) -> Result<(), IpcError> {
+pub async fn close_mini_player(app: tauri::AppHandle) -> Result<(), IpcError> {
     crate::mini_player::close_mini_player(&app);
     Ok(())
 }

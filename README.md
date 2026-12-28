@@ -52,8 +52,8 @@ npx tauri build
 
 Release artifacts are written to `target/release/`:
 - `spomori.exe`
-- `bundle/nsis/Spomori_1.0.0-rc1_x64-setup.exe`
-- `bundle/msi/Spomori_1.0.0-rc1_x64_en-US.msi`
+- `bundle/nsis/Spomori_1.0.0_x64-setup.exe`
+- `bundle/msi/Spomori_1.0.0_x64_en-US.msi`
 
 ## License
 

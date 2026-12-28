@@ -20,6 +20,13 @@
   let lanPinInput = $state("");
   let spDcInput = $state("");
 
+  const hasAndroidBridge =
+    typeof window !== "undefined" &&
+    Boolean(
+      (window as unknown as { SpomoriAndroid?: { openSpotifyLogin?: () => void } }).SpomoriAndroid
+        ?.openSpotifyLogin
+    );
+
   async function hostLanSync() {
     try {
       lanOffer = await api.startLanSyncOffer();
@@ -119,6 +126,10 @@
   });
 
   async function ephemeralLogin() {
+    if (hasAndroidBridge) {
+      (window as unknown as { SpomoriAndroid: { openSpotifyLogin: () => void } }).SpomoriAndroid.openSpotifyLogin();
+      return;
+    }
     authBusy = true;
     try {
       const st = await api.loginSpotifyEphemeral();
@@ -214,7 +225,11 @@
       </div>
     {:else}
       <p class="text-xs text-[#a7a7a7]">
-        Sign in via an ephemeral window (closes and frees RAM immediately after capturing <code>sp_dc</code>) or paste your <code>sp_dc</code> cookie manually. Zero audio is downloaded from Spotify.
+        {#if hasAndroidBridge}
+          Sign in inside the app to sync your Spotify library &amp; Liked Songs, or paste your <code>sp_dc</code> cookie manually. Zero audio is downloaded from Spotify.
+        {:else}
+          Sign in via an ephemeral window (closes and frees RAM immediately after capturing <code>sp_dc</code>) or paste your <code>sp_dc</code> cookie manually. Zero audio is downloaded from Spotify.
+        {/if}
       </p>
       <div class="flex flex-wrap gap-2">
         <button
@@ -222,7 +237,11 @@
           disabled={authBusy}
           class="h-9 px-4 rounded-full bg-[#1db954] hover:bg-[#1ed760] text-black text-sm font-bold cursor-pointer disabled:opacity-50"
         >
-          {authBusy ? "Waiting…" : "Sign in with Spotify Window"}
+          {#if hasAndroidBridge}
+            Connect Spotify
+          {:else}
+            {authBusy ? "Waiting…" : "Sign in with Spotify Window"}
+          {/if}
         </button>
         <button
           onclick={() => (ui.importerOpen = true)}
@@ -299,32 +318,34 @@
           />
         </label>
 
-        <label class="flex items-center justify-between cursor-pointer">
-          <span class="text-[#d4d4d4]">Minimize to tray & trim WebView2 RAM on close</span>
-          <input
-            type="checkbox"
-            bind:checked={settings.minimizeToTray}
-            onchange={saveSettings}
-            class="accent-[#1db954]"
-          />
-        </label>
-
-        <label class="block space-y-1">
-          <span class="text-xs text-[#a7a7a7]">Optional custom <code>yt-dlp</code> fallback path</span>
-          <div class="flex gap-2">
+        {#if !hasAndroidBridge}
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-[#d4d4d4]">Minimize to tray & trim WebView2 RAM on close</span>
             <input
-              bind:value={settings.ytdlpPath}
-              placeholder="Auto-detect yt-dlp on PATH"
-              class="flex-1 h-9 px-3 rounded-md bg-[#242424] text-sm text-white outline-none"
+              type="checkbox"
+              bind:checked={settings.minimizeToTray}
+              onchange={saveSettings}
+              class="accent-[#1db954]"
             />
-            <button
-              onclick={saveSettings}
-              class="h-9 px-4 rounded-full bg-[#2a2a2a] hover:bg-[#383838] text-xs font-semibold text-white cursor-pointer"
-            >
-              Save
-            </button>
-          </div>
-        </label>
+          </label>
+
+          <label class="block space-y-1">
+            <span class="text-xs text-[#a7a7a7]">Optional custom <code>yt-dlp</code> fallback path</span>
+            <div class="flex gap-2">
+              <input
+                bind:value={settings.ytdlpPath}
+                placeholder="Auto-detect yt-dlp on PATH"
+                class="flex-1 h-9 px-3 rounded-md bg-[#242424] text-sm text-white outline-none"
+              />
+              <button
+                onclick={saveSettings}
+                class="h-9 px-4 rounded-full bg-[#2a2a2a] hover:bg-[#383838] text-xs font-semibold text-white cursor-pointer"
+              >
+                Save
+              </button>
+            </div>
+          </label>
+        {/if}
 
         {#if resolverStatus}
           <div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#222222] text-xs">
@@ -399,13 +420,15 @@
     <!-- Anti-Slop Trim & M2B Gold Controls -->
     <section class="bg-[#181818] border border-white/[0.06] rounded-xl p-5 space-y-4">
       <div class="flex items-center justify-between">
-        <h2 class="text-base font-bold text-white">Dark Magic Gold · Anti-Slop & Integrations</h2>
-        <button
-          onclick={() => api.toggleMiniPlayer()}
-          class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white cursor-pointer"
-        >
-          Mini-Player (Alt+Shift+M)
-        </button>
+        <h2 class="text-base font-bold text-white">Anti-Slop &amp; Integrations</h2>
+        {#if !hasAndroidBridge}
+          <button
+            onclick={() => api.toggleMiniPlayer()}
+            class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white cursor-pointer"
+          >
+            Mini-Player (Alt+Shift+M)
+          </button>
+        {/if}
       </div>
 
       <div class="space-y-3 text-sm">
@@ -417,10 +440,12 @@
           <span class="text-[#d4d4d4]">RMS leading silence trim (-50 dBFS)</span>
           <input type="checkbox" bind:checked={settings.trimSilence} onchange={saveSettings} class="accent-[#1db954]" />
         </label>
-        <label class="flex items-center justify-between cursor-pointer">
-          <span class="text-[#d4d4d4]">Discord Rich Presence (native IPC)</span>
-          <input type="checkbox" bind:checked={settings.discordRpcEnabled} onchange={saveSettings} class="accent-[#1db954]" />
-        </label>
+        {#if !hasAndroidBridge}
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-[#d4d4d4]">Discord Rich Presence (native IPC)</span>
+            <input type="checkbox" bind:checked={settings.discordRpcEnabled} onchange={saveSettings} class="accent-[#1db954]" />
+          </label>
+        {/if}
         <label class="flex items-center justify-between cursor-pointer">
           <span class="text-[#d4d4d4]">ListenBrainz scrobbling</span>
           <input type="checkbox" bind:checked={settings.listenbrainzEnabled} onchange={saveSettings} class="accent-[#1db954]" />
@@ -453,7 +478,7 @@
         <button onclick={rescanLocalFolders} class="h-8 px-3 rounded-full bg-[#282828] hover:bg-[#333333] text-xs font-semibold text-white cursor-pointer">Rescan</button>
       </div>
       <div class="flex gap-2">
-        <input bind:value={localDirInput} placeholder="e.g. D:\Music" class="flex-1 h-9 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
+        <input bind:value={localDirInput} placeholder={hasAndroidBridge ? "e.g. /storage/emulated/0/Music" : "e.g. D:\\Music"} class="flex-1 h-9 px-3 rounded-md bg-[#242424] text-xs text-white outline-none" />
         <button onclick={addLocalFolder} class="h-9 px-4 rounded-full bg-[#1db954] text-black text-xs font-semibold cursor-pointer">Add & Scan</button>
       </div>
       {#if settings.localMusicDirs.length > 0}
@@ -501,9 +526,11 @@
     <section class="bg-[#181818] border border-white/[0.06] rounded-xl p-5 space-y-3">
       <div class="flex items-center justify-between">
         <h2 class="text-base font-bold text-white">Desktop ↔ Android LAN Sync (Zero Cloud)</h2>
-        <button onclick={hostLanSync} class="h-8 px-3 rounded-full bg-[#1db954] text-black text-xs font-semibold cursor-pointer">
-          Sync to Android (LAN)
-        </button>
+        {#if !hasAndroidBridge}
+          <button onclick={hostLanSync} class="h-8 px-3 rounded-full bg-[#1db954] text-black text-xs font-semibold cursor-pointer">
+            Sync to Android (LAN)
+          </button>
+        {/if}
       </div>
       {#if lanOffer}
         <div class="rounded-lg bg-[#222222] p-3 text-xs space-y-1">

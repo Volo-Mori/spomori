@@ -92,7 +92,7 @@ impl Default for InnerTubeFastResolver {
 
 impl InnerTubeFastResolver {
     pub fn new() -> Self {
-        let http = Client::builder()
+        let http = crate::http_client_builder()
             .gzip(true)
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))

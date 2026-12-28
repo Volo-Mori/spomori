@@ -21,7 +21,7 @@
   }
 </script>
 
-<header class="h-14 px-4 flex items-center justify-between gap-3 shrink-0 bg-[#121212]/80 backdrop-blur-md border-b border-white/[0.05]">
+<header class="hidden md:flex h-14 px-4 items-center justify-between gap-3 shrink-0 bg-[#121212]/80 backdrop-blur-md border-b border-white/[0.05]">
   <div class="flex items-center gap-2">
     <button
       onclick={goBack}

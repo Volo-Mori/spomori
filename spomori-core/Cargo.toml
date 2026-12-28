@@ -19,6 +19,8 @@ futures-util.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "tls12", "std"] }
+webpki-roots = "1.0"
 rusqlite.workspace = true
 lru.workspace = true
 unicode-normalization.workspace = true

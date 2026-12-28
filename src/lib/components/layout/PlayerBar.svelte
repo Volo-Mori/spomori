@@ -80,11 +80,7 @@
   }
 </script>
 
-<footer class="h-[68px] md:h-[80px] bg-black px-3 md:px-4 flex items-center justify-between gap-2 md:gap-4 border-t border-white/[0.06] shrink-0 relative">
-  <!-- Mobile hairline progress bar -->
-  <div class="md:hidden absolute top-0 left-0 right-0 h-[2px] bg-white/10 pointer-events-none">
-    <div class="h-full bg-[#1db954]" style="width: {pct}%;"></div>
-  </div>
+<footer class="hidden md:flex h-[80px] bg-black px-4 items-center justify-between gap-4 border-t border-white/[0.06] shrink-0 relative">
   <!-- Left: Now Playing Meta -->
   <div class="flex items-center gap-2.5 md:gap-3 flex-1 md:flex-none md:w-[28%] min-w-0 md:min-w-[190px]">
     {#if track}

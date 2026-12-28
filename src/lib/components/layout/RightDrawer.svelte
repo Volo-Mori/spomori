@@ -58,7 +58,7 @@
 </script>
 
 {#if ui.drawer !== "closed"}
-  <aside class="w-[310px] shrink-0 bg-[#121212] rounded-lg flex flex-col overflow-hidden">
+  <aside class="hidden md:flex w-[310px] shrink-0 bg-[#121212] rounded-lg flex-col overflow-hidden">
     <div class="h-12 px-3 flex items-center justify-between border-b border-white/[0.06] shrink-0">
       <div class="flex gap-1">
         <button

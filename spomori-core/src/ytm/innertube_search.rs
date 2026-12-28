@@ -20,7 +20,7 @@ impl Default for InnerTubeSearchClient {
 
 impl InnerTubeSearchClient {
     pub fn new() -> Self {
-        let http = Client::builder()
+        let http = crate::http_client_builder()
             .gzip(true)
             .pool_max_idle_per_host(6)
             .timeout(Duration::from_secs(6))
@@ -165,7 +165,7 @@ impl InnerTubeSearchClient {
 pub fn parse_ytm_search_response(val: &Value, limit: usize) -> Vec<Track> {
     let mut out = Vec::new();
     let mut renderers = Vec::new();
-    collect_key_objects(val, "musicResponsiveListItemRenderer", &mut renderers);
+    collect_key_objects(val, "musicResponsiveListItemRenderer", &mut renderers, 0);
 
     for r in renderers {
         if out.len() >= limit {
@@ -250,7 +250,7 @@ pub fn parse_ytm_search_response(val: &Value, limit: usize) -> Vec<Track> {
 pub fn parse_youtube_web_search(val: &Value, limit: usize) -> Vec<Track> {
     let mut out = Vec::new();
     let mut renderers = Vec::new();
-    collect_key_objects(val, "videoRenderer", &mut renderers);
+    collect_key_objects(val, "videoRenderer", &mut renderers, 0);
 
     for r in renderers {
         if out.len() >= limit {
@@ -316,19 +316,22 @@ pub fn parse_youtube_web_search(val: &Value, limit: usize) -> Vec<Track> {
     out
 }
 
-fn collect_key_objects<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+fn collect_key_objects<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>, depth: usize) {
+    if depth > 24 || out.len() >= 60 {
+        return;
+    }
     match v {
         Value::Object(map) => {
             if let Some(target) = map.get(key) {
                 out.push(target);
             }
             for child in map.values() {
-                collect_key_objects(child, key, out);
+                collect_key_objects(child, key, out, depth + 1);
             }
         }
         Value::Array(arr) => {
             for child in arr {
-                collect_key_objects(child, key, out);
+                collect_key_objects(child, key, out, depth + 1);
             }
         }
         _ => {}

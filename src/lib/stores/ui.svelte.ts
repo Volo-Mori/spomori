@@ -19,7 +19,7 @@ export const ui = $state<{
   toasts: ToastItem[];
 }>({
   sidebarCollapsed: false,
-  drawer: "lyrics",
+  drawer: typeof window !== "undefined" && window.innerWidth >= 768 ? "lyrics" : "closed",
   quickJumpOpen: false,
   importerOpen: false,
   eqOpen: false,

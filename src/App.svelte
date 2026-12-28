@@ -4,6 +4,7 @@
   import CachedImage from "./lib/components/common/CachedImage.svelte";
   import ToastHost from "./lib/components/common/ToastHost.svelte";
   import PlayerBar from "./lib/components/layout/PlayerBar.svelte";
+  import MobilePlayerBar from "./lib/components/layout/MobilePlayerBar.svelte";
   import RightDrawer from "./lib/components/layout/RightDrawer.svelte";
   import Sidebar from "./lib/components/layout/Sidebar.svelte";
   import TopBar from "./lib/components/layout/TopBar.svelte";
@@ -12,13 +13,14 @@
   import EqPanel from "./lib/components/modals/EqPanel.svelte";
   import FixMatchModal from "./lib/components/modals/FixMatchModal.svelte";
   import ImporterModal from "./lib/components/modals/ImporterModal.svelte";
+  import MobileNowPlaying from "./lib/components/modals/MobileNowPlaying.svelte";
   import QuickJumpModal from "./lib/components/modals/QuickJumpModal.svelte";
   import ShortcutsModal from "./lib/components/modals/ShortcutsModal.svelte";
   import { api } from "./lib/ipc";
-  import { initLibraryStore, library } from "./lib/stores/library.svelte";
+  import { initLibraryStore, library, syncSpotify } from "./lib/stores/library.svelte";
   import { initPlayerStore, player, sendCmd } from "./lib/stores/player.svelte";
   import { currentRoute, navigate } from "./lib/stores/router.svelte";
-  import { initUiEvents, ui } from "./lib/stores/ui.svelte";
+  import { initUiEvents, pushToast, ui } from "./lib/stores/ui.svelte";
   import AlbumView from "./lib/views/AlbumView.svelte";
   import ArtistView from "./lib/views/ArtistView.svelte";
   import HomeView from "./lib/views/HomeView.svelte";
@@ -37,11 +39,27 @@
   let cinemaOpen = $state(false);
   let bookmarksOpen = $state(false);
   let shortcutsOpen = $state(false);
+  let mobilePlayerOpen = $state(false);
 
   onMount(() => {
     initPlayerStore();
     initLibraryStore();
     initUiEvents();
+
+    (window as unknown as { __onAndroidSpotifyCookie?: (spDc: string) => void }).__onAndroidSpotifyCookie =
+      async (spDc: string) => {
+        if (!spDc?.trim()) return;
+        try {
+          const st = await api.loginSpotifyManual(spDc.trim());
+          library.auth = st;
+          pushToast("Spotify connected");
+          const stats = await syncSpotify();
+          pushToast(`Synced ${stats.likedTracks} liked songs & ${stats.playlists} playlists`);
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : "Failed to save Spotify session";
+          pushToast(msg, "error");
+        }
+      };
 
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -71,6 +89,7 @@
         cinemaOpen = false;
         bookmarksOpen = false;
         shortcutsOpen = false;
+        mobilePlayerOpen = false;
         return;
       }
       if (!inInput && e.key === "?") {
@@ -112,7 +131,7 @@
   <div class="flex-1 min-h-0 flex gap-0 md:gap-2 p-0 md:p-2 md:pb-0">
     <Sidebar />
 
-    <main class="flex-1 min-w-0 min-h-0 bg-[#121212] rounded-lg flex flex-col overflow-hidden">
+    <main class="flex-1 min-w-0 min-h-0 bg-[#121212] rounded-none md:rounded-lg flex flex-col overflow-hidden">
       <TopBar />
       <div class="flex-1 min-h-0 overflow-hidden">
         {#if route.view === "home"}
@@ -175,8 +194,11 @@
     <RightDrawer />
   </div>
 
-  <!-- Persistent Bottom Now Playing Bar -->
+  <!-- Persistent Bottom Now Playing Bar (Desktop) -->
   <PlayerBar />
+
+  <!-- Floating Mini-Player Bar (Mobile < 768px) -->
+  <MobilePlayerBar onexpand={() => (mobilePlayerOpen = true)} />
 
   <!-- Mobile Bottom Navigation Bar (< 768px, safe-area inset aware, >= 44px touch targets) -->
   <nav
@@ -220,6 +242,11 @@
   <ImporterModal />
   <EqPanel />
   <CinemaOverlay open={cinemaOpen} onclose={() => (cinemaOpen = false)} />
+  <MobileNowPlaying
+    open={mobilePlayerOpen}
+    onclose={() => (mobilePlayerOpen = false)}
+    onopenCinema={() => (cinemaOpen = true)}
+  />
   <BookmarksPanel open={bookmarksOpen} onclose={() => (bookmarksOpen = false)} />
   <ShortcutsModal open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
   <ToastHost />

@@ -52,6 +52,28 @@ pub struct SpomoriRuntime {
     pub events: broadcast::Sender<PlayerEvent>,
 }
 
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("default rustls protocol versions are valid")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Client::builder().use_preconfigured_tls(tls)
+}
+
+#[cfg(test)]
+mod http_tls_tests {
+    #[test]
+    fn http_client_builder_with_webpki_and_h2_succeeds() {
+        let client = super::http_client_builder().gzip(true).build();
+        assert!(client.is_ok(), "http_client_builder must build cleanly");
+    }
+}
+
 impl SpomoriRuntime {
     pub fn init(
         data_dir: PathBuf,
@@ -63,7 +85,7 @@ impl SpomoriRuntime {
         let db = Database::open(&data_dir.join("spomori.db"))?;
         let cache = UnifiedCacheManager::new(db.clone(), data_dir.join("cache"))?;
 
-        let http = Client::builder()
+        let http = http_client_builder()
             .gzip(true)
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
             .build()?;

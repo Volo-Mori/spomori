@@ -365,11 +365,12 @@
                 </button>
               {:else}
                 <button
-                  class="block w-full text-left text-xl font-semibold leading-snug transition-all duration-300 hover:text-white/85 hover:opacity-100 focus:outline-none cursor-pointer md:text-2xl {Math.abs(i - activeIdx) === 1
-                    ? 'text-white/55'
+                  class="block w-full text-left text-xl font-semibold leading-snug transition-all duration-300 hover:text-white/75 focus:outline-none cursor-pointer md:text-2xl {Math.abs(i - activeIdx) === 1
+                    ? 'text-white/50'
                     : i < activeIdx
                       ? 'text-white/25'
                       : 'text-white/35'}"
+                  onmouseleave={(e) => (e.currentTarget as HTMLButtonElement).blur()}
                   onclick={(e) => {
                     (e.currentTarget as HTMLButtonElement).blur();
                     sendCmd({ type: "seek", positionMs: line.timeMs });

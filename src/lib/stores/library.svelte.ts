@@ -11,6 +11,9 @@ export const library = $state<{
   savedAlbums: SavedAlbum[];
   followedArtists: FollowedArtist[];
   likedUris: Set<string>;
+  downloadedUris: Set<string>;
+  downloadingUris: Set<string>;
+  savingPlaylists: Set<string>;
   syncing: boolean;
 }>({
   auth: {
@@ -25,21 +28,37 @@ export const library = $state<{
   savedAlbums: [],
   followedArtists: [],
   likedUris: new Set(),
+  downloadedUris: new Set(),
+  downloadingUris: new Set(),
+  savingPlaylists: new Set(),
   syncing: false,
 });
 
 export async function refreshLibrary() {
   try {
-    const [playlists, liked, albums, artists] = await Promise.all([
+    const [playlists, liked, albums, artists, dlPage] = await Promise.all([
       api.listPlaylists(),
       api.getLikedTrackUris(),
       api.listSavedAlbums(),
       api.listFollowedArtists(),
+      api
+        .queryTracksWindow({
+          scope: { kind: "downloads" },
+          filter: null,
+          sortBy: "addedAt",
+          sortDir: "desc",
+          offset: 0,
+          limit: 500,
+        })
+        .catch(() => null),
     ]);
     library.playlists = playlists;
     library.likedUris = new Set(liked);
     library.savedAlbums = albums;
     library.followedArtists = artists;
+    if (dlPage) {
+      library.downloadedUris = new Set(dlPage.items.map((t) => t.uri));
+    }
   } catch (e: unknown) {
     console.error("[spomori:library] refreshLibrary failed", e);
   }
@@ -98,6 +117,40 @@ export async function toggleLike(trackUri: string) {
   else next.delete(trackUri);
   library.likedUris = next;
   return liked;
+}
+
+export async function downloadTrackOffline(trackUri: string, title: string) {
+  if (library.downloadingUris.has(trackUri)) return;
+  const startSet = new Set(library.downloadingUris);
+  startSet.add(trackUri);
+  library.downloadingUris = startSet;
+  try {
+    await api.downloadTrack(trackUri);
+    const done = new Set(library.downloadedUris);
+    done.add(trackUri);
+    library.downloadedUris = done;
+    pushToast(`Downloaded "${title}" offline`);
+  } catch (e: unknown) {
+    pushToast(formatIpcError(e, `Download failed for "${title}"`), "error");
+  } finally {
+    const fin = new Set(library.downloadingUris);
+    fin.delete(trackUri);
+    library.downloadingUris = fin;
+  }
+}
+
+export async function removeDownloadedTrack(trackUri: string, title: string) {
+  const prev = new Set(library.downloadedUris);
+  const next = new Set(prev);
+  next.delete(trackUri);
+  library.downloadedUris = next;
+  try {
+    await api.setTrackAudioPin(trackUri, false);
+    pushToast(`Removed "${title}" from offline`);
+  } catch (e: unknown) {
+    library.downloadedUris = prev;
+    pushToast(formatIpcError(e, "Failed to remove offline download"), "error");
+  }
 }
 
 export async function syncSpotify() {

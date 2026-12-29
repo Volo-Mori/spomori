@@ -196,7 +196,7 @@
             <div class="min-w-0">
               <div class="text-sm font-medium truncate">{pl.name}</div>
               <div class="text-xs text-[#a7a7a7] truncate">
-                {pl.ownerName || "Playlist"} · {pl.trackCount}
+                {pl.ownerName || "Playlist"}{pl.trackCount > 0 ? ` · ${pl.trackCount}` : ""}
               </div>
             </div>
           {/if}

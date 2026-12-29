@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Clock, Heart, MoreVertical, Pin, Play, Search } from "lucide-svelte";
+  import { ArrowDown, ArrowUp, Clock, Heart, MoreVertical, Play, Search } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -237,11 +237,17 @@
                     {#if t.explicit}
                       <span class="text-[9px] font-bold px-1 rounded bg-white/20 text-black leading-tight shrink-0">E</span>
                     {/if}
-                    {#if t.isPinnedAudio}
-                      <Pin class="w-3 h-3 text-[#1db954] shrink-0" />
-                    {/if}
                   </div>
-                  <div class="text-[13px] md:text-xs text-[#b3b3b3] md:text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
+                  <div class="text-[13px] md:text-xs text-[#b3b3b3] md:text-[#a7a7a7] truncate flex items-center gap-1.5">
+                    {#if library.downloadingUris.has(t.uri)}
+                      <span class="w-3.5 h-3.5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full animate-spin shrink-0"></span>
+                    {:else if t.isPinnedAudio || library.downloadedUris.has(t.uri)}
+                      <span class="w-3.5 h-3.5 rounded-full bg-[#1db954] text-black flex items-center justify-center shrink-0">
+                        <ArrowDown class="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                    {/if}
+                    <span class="truncate">{t.artistsDisplay}</span>
+                  </div>
                 </div>
               </button>
 

@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::io::Read;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -16,9 +17,40 @@ use crate::matcher::SmartMatcher;
 use crate::ports::AudioResolver;
 use crate::ytm::YtmAudioResolver;
 
-/// Throttled offline downloader (max 2 concurrent streams) that streams through
-/// `HttpRangeMediaSource` (reusing the audited Windows `.part` handle-drop atomic commit)
-/// and pins completed blobs in SQLite so LRU eviction never removes explicit downloads.
+const MAX_PLAYLIST_CONSECUTIVE_FAILURES: u32 = 5;
+const BATCH_PACING_MS: u64 = 300;
+
+/// RAII guard that removes a track URI from the in-flight set on drop (even on error/cancel).
+struct InFlightGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    uri: String,
+}
+
+impl InFlightGuard {
+    fn try_acquire(set: &Arc<Mutex<HashSet<String>>>, uri: &str) -> Option<Self> {
+        let mut g = set.lock().ok()?;
+        if !g.insert(uri.to_string()) {
+            return None;
+        }
+        Some(Self {
+            set: set.clone(),
+            uri: uri.to_string(),
+        })
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.set.lock() {
+            g.remove(&self.uri);
+        }
+    }
+}
+
+/// Throttled offline downloader (1 concurrent stream with polite pacing) that streams through
+/// `HttpRangeMediaSource` (reusing the VISIONOS-first InnerTube resolver, visitorData, matching UA,
+/// bounded Range chunks, client rotation, and atomic Windows `.part` handle-drop commit) and pins
+/// completed blobs in SQLite so LRU eviction never removes explicit downloads.
 pub struct DownloadManager {
     db: Database,
     cache: UnifiedCacheManager,
@@ -29,6 +61,7 @@ pub struct DownloadManager {
     rt: Handle,
     events: broadcast::Sender<PlayerEvent>,
     sem: Arc<Semaphore>,
+    in_flight: Arc<Mutex<HashSet<String>>>,
 }
 
 impl DownloadManager {
@@ -52,7 +85,8 @@ impl DownloadManager {
             http,
             rt,
             events,
-            sem: Arc::new(Semaphore::new(2)), // Caps concurrency to avoid starving live playback / 429s
+            sem: Arc::new(Semaphore::new(1)), // Polite single stream avoids starving live playback
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -62,6 +96,11 @@ impl DownloadManager {
         prefer_opus: bool,
         budget_bytes: u64,
     ) -> Result<bool, CoreError> {
+        // Deduplicate concurrent download requests for the same track URI
+        let Some(_in_flight) = InFlightGuard::try_acquire(&self.in_flight, track_uri) else {
+            return Ok(false);
+        };
+
         let _permit = self
             .sem
             .acquire()
@@ -85,7 +124,14 @@ impl DownloadManager {
         let mut last_err = None;
         let mut resolved = None;
         for attempt in 0..3u64 {
-            match self.ytm.resolve_stream(&matched.ytm_video_id, prefer_opus).await {
+            let res = if attempt == 0 {
+                self.ytm.resolve_stream(&matched.ytm_video_id, prefer_opus).await
+            } else {
+                self.ytm
+                    .resolve_fresh_excluding(&matched.ytm_video_id, prefer_opus, &[])
+                    .await
+            };
+            match res {
                 Ok(s) => {
                     resolved = Some(s);
                     break;
@@ -97,7 +143,9 @@ impl DownloadManager {
             }
         }
         let Some(stream) = resolved else {
-            return Err(last_err.unwrap_or_else(|| CoreError::StreamUnavailable("download resolve failed".into())));
+            return Err(last_err.unwrap_or_else(|| {
+                CoreError::StreamUnavailable("download resolve failed".into())
+            }));
         };
 
         let cache = self.cache.clone();
@@ -156,20 +204,60 @@ impl DownloadManager {
         let total = track_uris.len() as u32;
         self.rt.spawn(async move {
             let mut done = 0u32;
+            let mut consecutive_failures = 0u32;
             for uri in track_uris {
-                if let Err(e) = mgr.download_track(&uri, prefer_opus, budget_bytes).await {
-                    tracing::warn!("playlist download skipped {uri}: {e}");
+                match mgr.download_track(&uri, prefer_opus, budget_bytes).await {
+                    Ok(_) => consecutive_failures = 0,
+                    Err(e) => {
+                        consecutive_failures += 1;
+                        tracing::warn!("playlist download skipped {uri}: {e}");
+                        if consecutive_failures >= MAX_PLAYLIST_CONSECUTIVE_FAILURES {
+                            tracing::warn!(
+                                "stopping playlist download {job_id} after {consecutive_failures} consecutive failures"
+                            );
+                            break;
+                        }
+                    }
                 }
                 done += 1;
-                if done == total || done.is_multiple_of(1) {
-                    let _ = mgr.events.send(PlayerEvent::ImportProgress {
-                        job_id: job_id.clone(),
-                        stage: "Downloading offline".into(),
-                        done,
-                        total,
-                    });
+                let _ = mgr.events.send(PlayerEvent::ImportProgress {
+                    job_id: job_id.clone(),
+                    stage: "Downloading offline".into(),
+                    done,
+                    total,
+                });
+                if done < total {
+                    tokio::time::sleep(Duration::from_millis(BATCH_PACING_MS)).await;
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_flight_guard_deduplicates_and_cleans_up_on_drop() {
+        let set = Arc::new(Mutex::new(HashSet::new()));
+        let g1 = InFlightGuard::try_acquire(&set, "spotify:track:abc");
+        assert!(g1.is_some());
+        // Second concurrent acquire for same URI must be deduplicated
+        let g2 = InFlightGuard::try_acquire(&set, "spotify:track:abc");
+        assert!(g2.is_none());
+        // Different URI proceeds independently
+        let g3 = InFlightGuard::try_acquire(&set, "spotify:track:xyz");
+        assert!(g3.is_some());
+        drop(g1);
+        // After drop, URI can be acquired again
+        let g4 = InFlightGuard::try_acquire(&set, "spotify:track:abc");
+        assert!(g4.is_some());
+    }
+
+    #[test]
+    fn batch_constants_are_polite() {
+        assert!(MAX_PLAYLIST_CONSECUTIVE_FAILURES >= 3 && MAX_PLAYLIST_CONSECUTIVE_FAILURES <= 10);
+        assert!(BATCH_PACING_MS >= 100);
     }
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowLeft, Download, Heart, MoreVertical, Pencil, Play, RefreshCw, Shuffle, Trash2 } from "lucide-svelte";
   import { api } from "../ipc";
-  import { refreshLibrary } from "../stores/library.svelte";
+  import { library, refreshLibrary } from "../stores/library.svelte";
   import { player, sendCmd } from "../stores/player.svelte";
   import { goBack, navigate } from "../stores/router.svelte";
   import { pushToast } from "../stores/ui.svelte";
@@ -85,11 +85,21 @@
 
   async function downloadAll() {
     if (!uri) return;
+    const plUri = uri;
+    const s = new Set(library.savingPlaylists);
+    s.add(plUri);
+    library.savingPlaylists = s;
     try {
-      const count = await api.downloadPlaylist(uri);
+      const count = await api.downloadPlaylist(plUri);
       pushToast(`Queued ${count} tracks for offline caching`);
     } catch (e: any) {
       pushToast(e?.message ?? "Download failed", "error");
+    } finally {
+      setTimeout(() => {
+        const f = new Set(library.savingPlaylists);
+        f.delete(plUri);
+        library.savingPlaylists = f;
+      }, 2500);
     }
   }
 
@@ -158,7 +168,13 @@
           Filter
         </button>
         {#if uri && !fixedScope}
-          <button onclick={downloadAll} class="h-8 px-3 rounded-full bg-white/10 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer" aria-label="Download offline"><Download class="w-3.5 h-3.5" /> Save</button>
+          <button onclick={downloadAll} class="h-8 px-3 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer {uri && library.savingPlaylists.has(uri) ? 'bg-[#1db954] text-black' : 'bg-white/10 text-white'}" aria-label="Download offline">
+            {#if uri && library.savingPlaylists.has(uri)}
+              <span class="w-3 h-3 border-2 border-black/30 border-t-black rounded-full animate-spin"></span> Saving…
+            {:else}
+              <Download class="w-3.5 h-3.5" /> Save
+            {/if}
+          </button>
           <button onclick={dedupeAll} class="h-8 px-3 rounded-full bg-white/10 text-xs font-medium text-white cursor-pointer">Dedupe</button>
         {/if}
       </div>

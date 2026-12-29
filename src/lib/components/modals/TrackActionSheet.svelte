@@ -1,25 +1,38 @@
 <script lang="ts">
-  import { Ban, Download, Heart, ListEnd, ListPlus, Plus, Wand2 } from "lucide-svelte";
+  import { ArrowDown, Ban, Download, Heart, ListEnd, ListPlus, Plus, Wand2 } from "lucide-svelte";
   import { api } from "../../ipc";
-  import { library, refreshLibrary, toggleLike } from "../../stores/library.svelte";
+  import {
+    downloadTrackOffline,
+    library,
+    refreshLibrary,
+    removeDownloadedTrack,
+    toggleLike,
+  } from "../../stores/library.svelte";
   import { sendCmd } from "../../stores/player.svelte";
   import { pushToast, ui } from "../../stores/ui.svelte";
   import CachedImage from "../common/CachedImage.svelte";
 
   let t = $derived(ui.actionSheetTrack);
   let liked = $derived(t ? library.likedUris.has(t.uri) : false);
+  let isDownloading = $derived(t ? library.downloadingUris.has(t.uri) : false);
+  let isDownloaded = $derived(t ? (t.isPinnedAudio || library.downloadedUris.has(t.uri)) : false);
   let picking = $state(false);
   let newName = $state("");
 
-  function close() { picking = false; newName = ""; ui.actionSheetTrack = null; }
+  function close() {
+    picking = false;
+    newName = "";
+    ui.actionSheetTrack = null;
+  }
 
   async function addTo(uri: string, name: string) {
-    if (!t) return;
+    const target = ui.actionSheetTrack;
+    if (!target) return;
+    close();
     try {
-      await api.addTracksToPlaylist(uri, [t.uri]);
+      await api.addTracksToPlaylist(uri, [target.uri]);
       await refreshLibrary();
       pushToast(`Added to ${name}`);
-      close();
     } catch (e: any) {
       pushToast(e?.message ?? "Could not add track", "error");
     }
@@ -27,16 +40,74 @@
 
   async function createAndAdd() {
     const name = newName.trim();
-    if (!name || !t) return;
+    const target = ui.actionSheetTrack;
+    if (!name || !target) return;
+    close();
     try {
       const pl = await api.createLocalPlaylist(name);
-      await api.addTracksToPlaylist(pl.uri, [t.uri]);
+      await api.addTracksToPlaylist(pl.uri, [target.uri]);
       await refreshLibrary();
       pushToast(`Added to ${pl.name}`);
-      close();
     } catch (e: any) {
       pushToast(e?.message ?? "Create failed", "error");
     }
+  }
+
+  function onDownloadTap() {
+    const target = ui.actionSheetTrack;
+    if (!target || library.downloadingUris.has(target.uri)) return;
+    const { uri, title, isPinnedAudio } = target;
+    const downloaded = isPinnedAudio || library.downloadedUris.has(uri);
+    close(); // 0 ms instant close before async work!
+    if (downloaded) {
+      void removeDownloadedTrack(uri, title);
+    } else {
+      void downloadTrackOffline(uri, title);
+    }
+  }
+
+  function onLike() {
+    const target = ui.actionSheetTrack;
+    if (!target) return;
+    const uri = target.uri;
+    close();
+    void toggleLike(uri);
+  }
+
+  function onEnqueueEnd() {
+    const target = ui.actionSheetTrack;
+    if (!target) return;
+    const { uri, title } = target;
+    close();
+    void sendCmd({ type: "enqueueEnd", trackUri: uri });
+    pushToast(`Added "${title}" to queue`);
+  }
+
+  function onEnqueueNext() {
+    const target = ui.actionSheetTrack;
+    if (!target) return;
+    const { uri, title } = target;
+    close();
+    void sendCmd({ type: "enqueueNext", trackUri: uri });
+    pushToast(`Playing "${title}" next`);
+  }
+
+  function onFixMatch() {
+    const target = ui.actionSheetTrack;
+    if (!target) return;
+    close();
+    ui.fixMatchTrack = target;
+  }
+
+  function onBan() {
+    const target = ui.actionSheetTrack;
+    if (!target) return;
+    const { uri, title, artistsDisplay } = target;
+    close();
+    void api
+      .banItem("track", uri, `${title} — ${artistsDisplay}`)
+      .then(() => pushToast(`Banned "${title}"`))
+      .catch(() => {});
   }
 </script>
 
@@ -71,13 +142,15 @@
               <CachedImage src={pl.artworkUrl} alt={pl.name} rounded="rounded-[4px]" className="w-10 h-10 shrink-0" />
               <div class="min-w-0">
                 <div class="text-[14px] font-medium truncate">{pl.name}</div>
-                <div class="text-[12px] text-[#b3b3b3]">{pl.trackCount} songs</div>
+                {#if pl.trackCount > 0}
+                  <div class="text-[12px] text-[#b3b3b3]">{pl.trackCount} songs</div>
+                {/if}
               </div>
             </button>
           {/each}
         </div>
       {:else}
-        <button onclick={() => { toggleLike(t.uri); close(); }} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
+        <button onclick={onLike} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
           <Heart class="w-5 h-5 {liked ? 'text-[#1db954] fill-[#1db954]' : 'text-[#b3b3b3]'}" />
           <span>{liked ? "Remove from Liked Songs" : "Like"}</span>
         </button>
@@ -85,23 +158,33 @@
           <Plus class="w-5 h-5 text-[#b3b3b3]" />
           <span>Add to playlist</span>
         </button>
-        <button onclick={() => { sendCmd({ type: "enqueueEnd", trackUri: t.uri }); pushToast(`Added "${t.title}" to queue`); close(); }} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
+        <button onclick={onEnqueueEnd} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
           <ListEnd class="w-5 h-5 text-[#b3b3b3]" />
           <span>Add to Queue</span>
         </button>
-        <button onclick={() => { sendCmd({ type: "enqueueNext", trackUri: t.uri }); pushToast(`Playing "${t.title}" next`); close(); }} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
+        <button onclick={onEnqueueNext} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
           <ListPlus class="w-5 h-5 text-[#b3b3b3]" />
           <span>Play Next</span>
         </button>
-        <button onclick={async () => { try { await api.downloadTrack(t.uri); pushToast(`Pinned "${t.title}" offline`); } catch (e: any) { pushToast(e?.message ?? "Download failed", "error"); } close(); }} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
-          <Download class="w-5 h-5 {t.isPinnedAudio ? 'text-[#1db954]' : 'text-[#b3b3b3]'}" />
-          <span>{t.isPinnedAudio ? "Downloaded Offline" : "Download / Pin Offline"}</span>
+        <button onclick={onDownloadTap} disabled={isDownloading} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer disabled:opacity-60">
+          {#if isDownloading}
+            <span class="w-5 h-5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full animate-spin shrink-0"></span>
+            <span>Downloading…</span>
+          {:else if isDownloaded}
+            <span class="w-5 h-5 rounded-full bg-[#1db954] text-black flex items-center justify-center shrink-0">
+              <ArrowDown class="w-3.5 h-3.5 stroke-[2.5]" />
+            </span>
+            <span>Downloaded · Remove Offline</span>
+          {:else}
+            <Download class="w-5 h-5 text-[#b3b3b3]" />
+            <span>Download / Pin Offline</span>
+          {/if}
         </button>
-        <button onclick={() => { ui.fixMatchTrack = t; close(); }} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
+        <button onclick={onFixMatch} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
           <Wand2 class="w-5 h-5 text-[#b3b3b3]" />
           <span>Fix Match</span>
         </button>
-        <button onclick={async () => { try { await api.banItem("track", t.uri, `${t.title} — ${t.artistsDisplay}`); pushToast(`Banned "${t.title}"`); } catch {} close(); }} class="w-full h-12 flex items-center gap-4 text-[15px] text-red-400 cursor-pointer">
+        <button onclick={onBan} class="w-full h-12 flex items-center gap-4 text-[15px] text-red-400 cursor-pointer">
           <Ban class="w-5 h-5" />
           <span>Hide / Ban to Trashbin</span>
         </button>

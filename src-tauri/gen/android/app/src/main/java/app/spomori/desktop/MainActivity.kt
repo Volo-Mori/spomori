@@ -171,4 +171,18 @@ class SpomoriJsBridge(
     } catch (_: Exception) {
     }
   }
+
+  @JavascriptInterface
+  fun haptic(kind: String) {
+    activity.runOnUiThread {
+      try {
+        val code = when (kind) {
+          "light" -> android.view.HapticFeedbackConstants.CLOCK_TICK
+          else -> android.view.HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        hostWebView.performHapticFeedback(code)
+      } catch (_: Exception) {
+      }
+    }
+  }
 }

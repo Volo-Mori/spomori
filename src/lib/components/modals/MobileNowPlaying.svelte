@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, Heart, ListMusic, Maximize2, MoreVertical, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersHorizontal } from "lucide-svelte";
+  import { ChevronDown, Heart, ListMusic, Maximize2, Moon, MoreVertical, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersHorizontal } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -23,7 +23,13 @@
   let lyrics = $state<LyricsDoc | null>(null);
   let queueView = $state<QueueView | null>(null);
   let queueOpen = $state(false);
+  let sleepOpen = $state(false);
   let artSwipeX = 0;
+  let collapseStartY = 0;
+
+  function haptic(kind = "light") {
+    try { (window as any).SpomoriAndroid?.haptic?.(kind); } catch {}
+  }
 
   $effect(() => {
     const src = track?.artworkUrl;
@@ -137,10 +143,20 @@
       role="region"
       aria-label="Album artwork"
       class="px-6 my-5"
-      ontouchstart={(e) => (artSwipeX = e.touches[0]?.clientX ?? 0)}
+      ontouchstart={(e) => {
+        artSwipeX = e.touches[0]?.clientX ?? 0;
+        collapseStartY = e.touches[0]?.clientY ?? 0;
+      }}
       ontouchend={(e) => {
         const dx = (e.changedTouches[0]?.clientX ?? 0) - artSwipeX;
-        if (Math.abs(dx) > 55) sendCmd({ type: dx < 0 ? "next" : "previous" });
+        const dy = (e.changedTouches[0]?.clientY ?? 0) - collapseStartY;
+        if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+          haptic("light");
+          onclose();
+        } else if (Math.abs(dx) > 55) {
+          haptic("light");
+          sendCmd({ type: dx < 0 ? "next" : "previous" });
+        }
       }}
     >
       <CachedImage src={track.artworkUrl} alt={track.title} rounded="rounded-[8px]" className="w-full max-w-[360px] mx-auto aspect-square shadow-2xl" />
@@ -201,14 +217,39 @@
         {/if}
       </div>
       <div class="flex items-center gap-1">
+        <button onclick={() => { sleepOpen = !sleepOpen; queueOpen = false; }} class="w-10 h-10 flex items-center justify-center cursor-pointer" aria-label="Sleep Timer">
+          <Moon class="w-5 h-5 {snap.sleepTimerActive || sleepOpen ? 'text-[#1db954]' : ''}" />
+        </button>
         <button onclick={() => { onclose(); onopenCinema(); }} class="w-10 h-10 flex items-center justify-center cursor-pointer" aria-label="Fullscreen Lyrics and FFT">
           <Maximize2 class="w-5 h-5" />
         </button>
-        <button onclick={() => (queueOpen = !queueOpen)} class="w-10 h-10 -mr-2 flex items-center justify-center cursor-pointer" aria-label="Queue">
+        <button onclick={() => { queueOpen = !queueOpen; sleepOpen = false; }} class="w-10 h-10 -mr-2 flex items-center justify-center cursor-pointer" aria-label="Queue">
           <ListMusic class="w-5 h-5 {queueOpen ? 'text-[#1db954]' : ''}" />
         </button>
       </div>
     </div>
+
+    {#if sleepOpen}
+      <div class="mx-4 mt-3 rounded-2xl bg-[#282828] p-4">
+        <div class="text-[14px] font-bold mb-2.5">Sleep Timer</div>
+        <div class="grid grid-cols-3 gap-2">
+          {#each [15, 30, 45, 60] as mins}
+            <button
+              onclick={() => { haptic("light"); sendCmd({ type: "setSleepTimer", mode: { kind: "minutes", minutes: mins } }); sleepOpen = false; }}
+              class="h-9 rounded-full bg-white/10 text-xs font-semibold text-white cursor-pointer"
+            >{mins} min</button>
+          {/each}
+          <button
+            onclick={() => { haptic("light"); sendCmd({ type: "setSleepTimer", mode: { kind: "endOfTrack" } }); sleepOpen = false; }}
+            class="h-9 rounded-full bg-white/10 text-xs font-semibold text-white cursor-pointer"
+          >End track</button>
+          <button
+            onclick={() => { haptic("light"); sendCmd({ type: "setSleepTimer", mode: { kind: "off" } }); sleepOpen = false; }}
+            class="h-9 rounded-full bg-red-500/20 text-xs font-semibold text-red-200 cursor-pointer"
+          >Off</button>
+        </div>
+      </div>
+    {/if}
 
     {#if queueOpen && upcomingTracks.length > 0}
       <div class="mx-4 mt-4 rounded-2xl bg-[#282828] p-4 space-y-2">
@@ -235,9 +276,15 @@
       {#if visibleLyrics.length > 0}
         <div class="space-y-2.5 text-[18px] font-bold leading-snug">
           {#each visibleLyrics as line (line.idx)}
-            <div class="{line.idx === activeIdx ? 'text-white' : line.idx < activeIdx ? 'text-white/45' : 'text-white/70'}">
+            <button
+              onclick={() => {
+                const target = lyrics?.lines[line.idx];
+                if (target) { haptic("light"); sendCmd({ type: "seek", positionMs: target.timeMs }); }
+              }}
+              class="block w-full text-left cursor-pointer {line.idx === activeIdx ? 'text-white' : line.idx < activeIdx ? 'text-white/45' : 'text-white/70'}"
+            >
               {line.text}
-            </div>
+            </button>
           {/each}
         </div>
       {:else}

@@ -15,6 +15,7 @@ struct LrcLibResponse {
     synced_lyrics: Option<String>,
     plain_lyrics: Option<String>,
     instrumental: Option<bool>,
+    duration: Option<f64>,
 }
 
 pub struct LyricsService {
@@ -67,7 +68,29 @@ impl LyricsService {
 
         let parsed: Option<LrcLibResponse> = match resp {
             Ok(r) if r.status().is_success() => r.json().await.ok(),
-            _ => self.search_fallback(&track.title, artist).await,
+            _ => {
+                let cleaned = clean_title_for_lyrics(&track.title);
+                if cleaned != track.title {
+                    let retry_url = format!(
+                        "https://lrclib.net/api/get?track_name={}&artist_name={}&duration={}",
+                        urlencoding::encode(&cleaned),
+                        urlencoding::encode(artist),
+                        dur_sec
+                    );
+                    match self
+                        .http
+                        .get(&retry_url)
+                        .header("User-Agent", "Spomori/1.2 (https://github.com/Volo-Mori/spomori)")
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => r.json().await.ok(),
+                        _ => self.search_fallback(&cleaned, artist, dur_sec).await,
+                    }
+                } else {
+                    self.search_fallback(&track.title, artist, dur_sec).await
+                }
+            }
         };
 
         let doc = if let Some(item) = parsed {
@@ -98,7 +121,12 @@ impl LyricsService {
         Ok(doc)
     }
 
-    async fn search_fallback(&self, title: &str, artist: &str) -> Option<LrcLibResponse> {
+    async fn search_fallback(
+        &self,
+        title: &str,
+        artist: &str,
+        target_dur_sec: u64,
+    ) -> Option<LrcLibResponse> {
         let q = format!("{artist} {title}");
         let url = format!(
             "https://lrclib.net/api/search?q={}",
@@ -107,7 +135,7 @@ impl LyricsService {
         let r = self
             .http
             .get(&url)
-            .header("User-Agent", "Spomori/0.1 (https://github.com/spomori)")
+            .header("User-Agent", "Spomori/1.2 (https://github.com/Volo-Mori/spomori)")
             .send()
             .await
             .ok()?;
@@ -115,9 +143,37 @@ impl LyricsService {
             return None;
         }
         let mut list: Vec<LrcLibResponse> = r.json().await.ok()?;
-        list.sort_by_key(|x| i32::from(x.synced_lyrics.is_none()));
+        list.sort_by_key(|x| {
+            let has_sync = i32::from(x.synced_lyrics.is_none());
+            let dur_diff = x
+                .duration
+                .map(|d| (d.round() as i64 - target_dur_sec as i64).abs())
+                .unwrap_or(9999);
+            (has_sync, dur_diff)
+        });
         list.into_iter().next()
     }
+}
+
+/// Strips noisy release suffixes (`(Remastered 2009)`, `(Deluxe)`, `- Sped Up`, `feat. ...`)
+/// so multi-pass LRCLIB lookups match real master lyrics cleanly.
+pub fn clean_title_for_lyrics(title: &str) -> String {
+    static RE_PARENS: OnceLock<Option<Regex>> = OnceLock::new();
+    static RE_DASH: OnceLock<Option<Regex>> = OnceLock::new();
+    let re_p = RE_PARENS.get_or_init(|| {
+        Regex::new(r"(?i)\s*[\(\[](remaster(?:ed)?|deluxe|bonus|explicit|clean|single|radio edit|acoustic|live|sped up|slowed|reverb|feat\.?|ft\.?)[^)\]]*[\)\]]").ok()
+    });
+    let re_d = RE_DASH.get_or_init(|| {
+        Regex::new(r"(?i)\s*-\s*(\d{4}\s+)?(remaster(?:ed)?|deluxe|bonus|sped up|slowed(?:\s*\+\s*reverb)?|live|acoustic|radio edit|mono|stereo).*$").ok()
+    });
+    let mut s = title.to_string();
+    if let Some(re) = re_p.as_ref() {
+        s = re.replace_all(&s, "").into_owned();
+    }
+    if let Some(re) = re_d.as_ref() {
+        s = re.replace_all(&s, "").into_owned();
+    }
+    s.trim().to_string()
 }
 
 fn line_ts_regex() -> Option<&'static Regex> {
@@ -297,5 +353,14 @@ mod tests {
         assert_eq!(lookup(19_999), Some(0));
         assert_eq!(lookup(20_000), Some(1));
         assert_eq!(lookup(45_000), Some(2));
+    }
+
+    #[test]
+    fn clean_title_for_lyrics_strips_noisy_suffixes() {
+        assert_eq!(clean_title_for_lyrics("Let It Be (Remastered 2009)"), "Let It Be");
+        assert_eq!(clean_title_for_lyrics("Blinding Lights - Sped Up"), "Blinding Lights");
+        assert_eq!(clean_title_for_lyrics("Song (feat. Artist)"), "Song");
+        assert_eq!(clean_title_for_lyrics("Track [Deluxe Edition]"), "Track");
+        assert_eq!(clean_title_for_lyrics("Duvet"), "Duvet");
     }
 }

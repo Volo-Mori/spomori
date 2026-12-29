@@ -14,10 +14,17 @@
   let bg = $derived(track?.accentHex ? `${track.accentHex}` : "#282828");
   let swipeX = 0;
 
+  function haptic(kind = "light") {
+    try { (window as any).SpomoriAndroid?.haptic?.(kind); } catch {}
+  }
+
   function onTouchStart(e: TouchEvent) { swipeX = e.touches[0]?.clientX ?? 0; }
   function onTouchEnd(e: TouchEvent) {
     const dx = (e.changedTouches[0]?.clientX ?? 0) - swipeX;
-    if (Math.abs(dx) > 50) sendCmd({ type: dx < 0 ? "next" : "previous" });
+    if (Math.abs(dx) > 50) {
+      haptic("light");
+      sendCmd({ type: dx < 0 ? "next" : "previous" });
+    }
   }
 </script>
 

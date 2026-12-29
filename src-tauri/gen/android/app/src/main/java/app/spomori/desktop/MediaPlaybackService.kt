@@ -337,7 +337,7 @@ class MediaPlaybackService : Service() {
         builder
             .setContentTitle(curTitle)
             .setContentText(curArtist)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_stat_spomori)
             .setContentIntent(contentIntent)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(curPlaying)

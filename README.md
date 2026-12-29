@@ -19,10 +19,6 @@
 <p>
   <a href="https://github.com/Volo-Mori/spomori/releases/latest"><strong>Download Latest Release</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="#desktop-showcase">Desktop</a>
-  &nbsp;&middot;&nbsp;
-  <a href="#android-showcase">Android</a>
-  &nbsp;&middot;&nbsp;
   <a href="#why-spomori">Why Spomori</a>
   &nbsp;&middot;&nbsp;
   <a href="#architecture">Architecture</a>
@@ -33,58 +29,6 @@
 </div>
 
 ---
-
-## Desktop Showcase
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/pc-home.jpg" alt="Spomori Desktop Home" width="100%" />
-      <br /><sub><strong>Home &amp; Library</strong> — Personalized shelves, quick-picks &amp; synced playlists</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/pc-cinema.jpg" alt="Spomori Cinema Mode" width="100%" />
-      <br /><sub><strong>Cinema Mode</strong> — 32-band FFT visualizer &amp; word-by-word karaoke lyrics</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/pc-dsp-eq.jpg" alt="Spomori DSP & EQ Studio" width="100%" />
-      <br /><sub><strong>DSP &amp; EQ Studio</strong> — 10-band EQ, speed, pitch, Freeverb &amp; auto-preamp</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/pc-wrapped.jpg" alt="Spomori Wrapped Anytime" width="100%" />
-      <br /><sub><strong>Wrapped Anytime</strong> — Local listening analytics (7d / 30d / all)</sub>
-    </td>
-  </tr>
-</table>
-
-## Android Showcase
-
-<table>
-  <tr>
-    <td width="20%" align="center">
-      <img src="docs/assets/android-home.jpg" alt="Android Home" width="100%" />
-      <br /><sub><strong>Home</strong></sub>
-    </td>
-    <td width="20%" align="center">
-      <img src="docs/assets/android-search.jpg" alt="Android Search" width="100%" />
-      <br /><sub><strong>Search</strong></sub>
-    </td>
-    <td width="20%" align="center">
-      <img src="docs/assets/android-playlist.jpg" alt="Android Playlist" width="100%" />
-      <br /><sub><strong>Playlist</strong></sub>
-    </td>
-    <td width="20%" align="center">
-      <img src="docs/assets/android-now-playing.jpg" alt="Android Now Playing" width="100%" />
-      <br /><sub><strong>Now Playing</strong></sub>
-    </td>
-    <td width="20%" align="center">
-      <img src="docs/assets/android-notification.jpg" alt="Android Media Notification" width="100%" />
-      <br /><sub><strong>Notification</strong></sub>
-    </td>
-  </tr>
-</table>
 
 ## Why Spomori
 

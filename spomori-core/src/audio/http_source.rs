@@ -123,6 +123,7 @@ struct SharedRangeState {
     file: Option<File>,
     chunks_done: Vec<bool>,
     stream_url: String,
+    source_backend: String,
     content_length: u64,
     mime_type: String,
     promoted: bool,
@@ -335,6 +336,7 @@ impl HttpRangeMediaSource {
             file: Some(file),
             chunks_done,
             stream_url: initial.url,
+            source_backend: initial.source_backend.to_string(),
             content_length,
             mime_type: initial.mime_type,
             promoted: false,
@@ -384,12 +386,13 @@ impl HttpRangeMediaSource {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
 
-        let (already_done, url, total_len, expected_mime, promoted, full_eof) = {
+        let (already_done, url, cur_backend, total_len, expected_mime, promoted, full_eof) = {
             let st = self.state.lock().unwrap();
             let done = st.promoted || (chunk_idx < st.chunks_done.len() && st.chunks_done[chunk_idx]);
             (
                 done,
                 st.stream_url.clone(),
+                st.source_backend.clone(),
                 st.content_length,
                 st.mime_type.clone(),
                 st.promoted,
@@ -417,8 +420,9 @@ impl HttpRangeMediaSource {
         };
 
         let mut current_url = url;
+        let mut current_backend = cur_backend;
+        let mut excluded_backends: Vec<String> = Vec::new();
         let mut used_query_range = false;
-        let mut refreshed = false;
         let mut transient_retries = 0usize;
 
         loop {
@@ -596,14 +600,22 @@ impl HttpRangeMediaSource {
                     tracing::debug!("Range header rejected on googlevideo for {}, retrying with &range= query param", self.video_id);
                     continue;
                 }
-                Ok((400 | 403 | 410, _, None)) if !refreshed => {
-                    refreshed = true;
+                Ok((400 | 403 | 410, _, None)) if excluded_backends.len() < 4 => {
+                    if !excluded_backends.contains(&current_backend) {
+                        excluded_backends.push(current_backend.clone());
+                    }
                     used_query_range = false;
                     transient_retries = 0;
-                    tracing::warn!("HTTP 403/410 mid-stream for {}, refreshing URL", self.video_id);
-                    let fresh = self
-                        .rt
-                        .block_on(self.resolver.resolve_fresh(&self.video_id, self.prefer_opus));
+                    tracing::info!(
+                        "HTTP 403/410 at offset {start} for {} (backend={current_backend}), rotating InnerTube client (excluded={:?})",
+                        self.video_id,
+                        excluded_backends
+                    );
+                    let fresh = self.rt.block_on(self.resolver.resolve_fresh_excluding(
+                        &self.video_id,
+                        self.prefer_opus,
+                        &excluded_backends,
+                    ));
                     match fresh {
                         Ok(s) => {
                             let mime_ok = s.mime_type == expected_mime
@@ -612,13 +624,19 @@ impl HttpRangeMediaSource {
                             let len_ok = total_len == 0
                                 || s.content_length.map(|l| l == total_len).unwrap_or(true);
                             if !mime_ok || !len_ok {
-                                return Err(std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    "refreshed stream format or length mismatch",
-                                ));
+                                excluded_backends.push(s.source_backend.to_string());
+                                continue;
                             }
+                            tracing::info!(
+                                "rotated {} stream: {current_backend} -> {} at offset {start}",
+                                self.video_id,
+                                s.source_backend
+                            );
                             current_url = s.url.clone();
-                            self.state.lock().unwrap().stream_url = s.url;
+                            current_backend = s.source_backend.to_string();
+                            let mut st = self.state.lock().unwrap();
+                            st.stream_url = s.url;
+                            st.source_backend = current_backend.clone();
                             continue;
                         }
                         Err(e) => {
@@ -649,19 +667,25 @@ impl HttpRangeMediaSource {
                         self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
                         continue;
                     }
-                    if !refreshed {
-                        refreshed = true;
+                    if excluded_backends.len() < 4 {
+                        if !excluded_backends.contains(&current_backend) {
+                            excluded_backends.push(current_backend.clone());
+                        }
                         used_query_range = false;
                         transient_retries = 0;
-                        if let Ok(s) = self
-                            .rt
-                            .block_on(self.resolver.resolve_fresh(&self.video_id, self.prefer_opus))
-                        {
+                        if let Ok(s) = self.rt.block_on(self.resolver.resolve_fresh_excluding(
+                            &self.video_id,
+                            self.prefer_opus,
+                            &excluded_backends,
+                        )) {
                             let len_ok = total_len == 0
                                 || s.content_length.map(|l| l == total_len).unwrap_or(true);
                             if len_ok {
                                 current_url = s.url.clone();
-                                self.state.lock().unwrap().stream_url = s.url;
+                                current_backend = s.source_backend.to_string();
+                                let mut st = self.state.lock().unwrap();
+                                st.stream_url = s.url;
+                                st.source_backend = current_backend.clone();
                                 continue;
                             }
                         }

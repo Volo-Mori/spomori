@@ -137,10 +137,25 @@ impl YtmAudioResolver {
         video_id: &str,
         prefer_opus: bool,
     ) -> Result<ResolvedStream, CoreError> {
+        self.resolve_fresh_excluding(video_id, prefer_opus, &[]).await
+    }
+
+    /// Resolves a fresh stream URL while strictly excluding previously failed backends
+    /// (e.g. rotating off `ANDROID_VR` when googlevideo throttles at 1 MiB with HTTP 403).
+    pub async fn resolve_fresh_excluding(
+        &self,
+        video_id: &str,
+        prefer_opus: bool,
+        excluded_backends: &[String],
+    ) -> Result<ResolvedStream, CoreError> {
         self.invalidate_url(video_id);
 
         // 1. Pure-Rust InnerTube fast-path (~150-350 ms, zero subprocess spawn, Android M3 ready)
-        if let Ok(stream) = self.fast.resolve_direct(video_id, prefer_opus).await {
+        if let Ok(stream) = self
+            .fast
+            .resolve_direct_excluding(video_id, prefer_opus, excluded_backends)
+            .await
+        {
             self.url_cache
                 .lock()
                 .unwrap()

@@ -120,8 +120,20 @@ impl InnerTubeFastResolver {
         video_id: &str,
         prefer_opus: bool,
     ) -> Result<ResolvedStream, CoreError> {
+        self.resolve_direct_excluding(video_id, prefer_opus, &[]).await
+    }
+
+    pub async fn resolve_direct_excluding(
+        &self,
+        video_id: &str,
+        prefer_opus: bool,
+        excluded_backends: &[String],
+    ) -> Result<ResolvedStream, CoreError> {
         let mut last_err = String::from("all InnerTube fast-path clients on cooldown");
         for (idx, profile) in CLIENT_PROFILES.iter().enumerate() {
+            if excluded_backends.iter().any(|b| b == profile.name) {
+                continue;
+            }
             let on_cooldown = self
                 .cooldowns
                 .lock()
@@ -186,8 +198,10 @@ impl InnerTubeFastResolver {
             .and_then(|s| s.adaptive_formats)
             .unwrap_or_default();
 
-        pick_best_audio_format(&formats, video_id, prefer_opus)
-            .ok_or_else(|| "no direct audio format (JS challenge or unavailable)".to_string())
+        let mut stream = pick_best_audio_format(&formats, video_id, prefer_opus)
+            .ok_or_else(|| "no direct audio format (JS challenge or unavailable)".to_string())?;
+        stream.source_backend = p.name;
+        Ok(stream)
     }
 }
 
@@ -285,5 +299,14 @@ mod tests {
         let aac = pick_best_audio_format(&formats, "abc", false).unwrap();
         assert_eq!(aac.itag, Some(140));
         assert_eq!(aac.mime_type, "audio/mp4");
+    }
+
+    #[test]
+    fn client_profile_names_are_distinct_for_rotation() {
+        let mut seen = std::collections::HashSet::new();
+        for p in CLIENT_PROFILES {
+            assert!(seen.insert(p.name), "duplicate InnerTube client name: {}", p.name);
+        }
+        assert!(seen.len() >= 3, "expected at least 3 distinct fallback clients");
     }
 }

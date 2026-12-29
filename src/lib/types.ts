@@ -224,6 +224,7 @@ export interface PlaybackSnapshot {
   queueIndex: number;
   queueLen: number;
   audioCodec: string | null;
+  playbackGen?: number;
 }
 
 export interface QueueView {

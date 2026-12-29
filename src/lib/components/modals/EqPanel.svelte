@@ -100,7 +100,7 @@
     <div
       onclick={(e) => e.stopPropagation()}
       class="w-full md:w-[560px] max-h-[86vh] overflow-y-auto bg-[#1E1E1E] md:bg-[#181818] border-t md:border border-white/10 rounded-t-[20px] md:rounded-xl shadow-2xl px-4 pt-2.5 md:p-5 space-y-4"
-      style="padding-bottom: max(1.25rem, env(safe-area-inset-bottom), var(--safe-bottom, 0px));"
+      style="padding-bottom: max(3.25rem, calc(env(safe-area-inset-bottom) + 1rem), calc(var(--safe-bottom, 0px) + 1rem));"
     >
       <div class="w-9 h-1 rounded-full bg-white/25 mx-auto md:hidden"></div>
       <div class="flex items-center justify-between">

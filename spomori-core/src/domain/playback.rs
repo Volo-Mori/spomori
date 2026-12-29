@@ -92,6 +92,8 @@ pub struct PlaybackSnapshot {
     pub queue_index: usize,
     pub queue_len: usize,
     pub audio_codec: Option<String>,
+    #[serde(default)]
+    pub playback_gen: u64,
 }
 
 impl Default for PlaybackSnapshot {
@@ -120,6 +122,7 @@ impl Default for PlaybackSnapshot {
             queue_index: 0,
             queue_len: 0,
             audio_codec: None,
+            playback_gen: 0,
         }
     }
 }
@@ -233,6 +236,8 @@ pub enum PlayerEvent {
         duration_ms: u64,
         buffered_ms: u64,
         is_playing: bool,
+        playback_gen: u64,
+        track_uri: String,
     },
     StateChanged {
         snapshot: Box<PlaybackSnapshot>,

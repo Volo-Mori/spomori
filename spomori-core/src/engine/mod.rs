@@ -50,6 +50,7 @@ pub struct PlaybackEngine {
     active_duration_ms: Arc<AtomicU64>,
     active_skip_segments: Arc<Mutex<Vec<SkipSegment>>>,
     ban_skip_depth: Arc<AtomicU64>,
+    playback_gen: Arc<AtomicU64>,
 }
 
 struct EngineState {
@@ -160,6 +161,7 @@ impl PlaybackEngine {
             active_duration_ms: Arc::new(AtomicU64::new(0)),
             active_skip_segments: Arc::new(Mutex::new(Vec::new())),
             ban_skip_depth: Arc::new(AtomicU64::new(0)),
+            playback_gen: Arc::new(AtomicU64::new(0)),
         });
 
         engine.spawn_ticker();
@@ -916,6 +918,10 @@ impl PlaybackEngine {
         self.ban_skip_depth.store(0, Ordering::Relaxed);
         self.active_skip_segments.lock().unwrap().clear();
 
+        let epoch = self.playback_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+            sink.telemetry.active_played_frames.store(0, Ordering::Release);
+        }
         let (prefer_opus, budget_bytes, replaygain_on, trim_silence, sb_enabled, ctx_uri, lookahead, prev_play) = {
             let mut st = self.state.lock().unwrap();
             let prev = st.active_play_id.map(|row_id| {
@@ -934,6 +940,7 @@ impl PlaybackEngine {
             st.snapshot.position_ms = start_ms;
             st.snapshot.duration_ms = track.duration_ms;
             st.snapshot.buffered_ms = 0;
+            st.snapshot.playback_gen = epoch;
             st.position_offset_ms = start_ms;
             (
                 st.settings.prefer_opus,
@@ -1332,15 +1339,17 @@ impl PlaybackEngine {
             let mut interval = tokio::time::interval(Duration::from_millis(62)); // ~16 Hz
             loop {
                 interval.tick().await;
-                let (status, pos_offset, sink_opt) = {
+                let (status, pos_offset, sink_opt, cur_gen, cur_uri) = {
                     let st = engine.state.lock().unwrap();
                     (
                         st.snapshot.status,
                         st.position_offset_ms,
                         engine.sink.lock().unwrap().clone(),
+                        st.snapshot.playback_gen,
+                        st.snapshot.current_track.as_ref().map(|t| t.uri.clone()).unwrap_or_default(),
                     )
                 };
-                if status != PlaybackStatus::Playing {
+                if status != PlaybackStatus::Playing || cur_uri.is_empty() {
                     continue;
                 }
                 let Some(sink) = sink_opt else {
@@ -1348,8 +1357,9 @@ impl PlaybackEngine {
                 };
                 let played_frames = sink.telemetry.active_played_frames.load(Ordering::Relaxed);
                 let sr = sink.sample_rate.max(1) as u64;
-                let pos_ms = pos_offset + (played_frames * 1000) / sr;
                 let dur_ms = engine.active_duration_ms.load(Ordering::Relaxed);
+                let raw_pos_ms = pos_offset + (played_frames * 1000) / sr;
+                let pos_ms = if dur_ms > 0 { raw_pos_ms.min(dur_ms) } else { raw_pos_ms };
                 let decoded_ms = (engine.active_decoded_frames.load(Ordering::Relaxed) * 1000) / sr;
 
                 let (loop_hit_a, sleep_action, periodic_flush) = {
@@ -1436,6 +1446,8 @@ impl PlaybackEngine {
                     duration_ms: dur_ms,
                     buffered_ms: decoded_ms,
                     is_playing: true,
+                    playback_gen: cur_gen,
+                    track_uri: cur_uri,
                 });
                 engine
                     .media_controls

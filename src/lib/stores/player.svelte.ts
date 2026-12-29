@@ -57,6 +57,7 @@ export const player = $state<{
     queueIndex: 0,
     queueLen: 0,
     audioCodec: null,
+    playbackGen: 0,
   },
   queue: { entries: [], tracks: {}, currentIndex: 0, workspaces: [], activeQueueId: "default" },
   initialized: false,
@@ -70,17 +71,37 @@ export async function initPlayerStore() {
     player.queue = await api.getQueueTracks();
   } catch {}
 
-  await listen<{ positionMs: number; durationMs: number; bufferedMs: number; isPlaying: boolean }>(
-    "spomori://player-tick",
-    (e) => {
-      player.snapshot.positionMs = e.payload.positionMs;
-      if (e.payload.durationMs > 0) player.snapshot.durationMs = e.payload.durationMs;
-      player.snapshot.bufferedMs = e.payload.bufferedMs;
-    }
-  );
+  await listen<{
+    positionMs: number;
+    durationMs: number;
+    bufferedMs: number;
+    isPlaying: boolean;
+    playbackGen?: number;
+    trackUri?: string;
+  }>("spomori://player-tick", (e) => {
+    const p = e.payload;
+    const curGen = player.snapshot.playbackGen ?? 0;
+    const curUri = player.snapshot.currentTrack?.uri ?? "";
+    // HARD DROP GUARD: mathematically reject stale ticks from previous track/generation
+    if (typeof p.playbackGen === "number" && p.playbackGen < curGen) return;
+    if (p.trackUri && curUri && p.trackUri !== curUri) return;
+    const dur = p.durationMs > 0 ? p.durationMs : player.snapshot.durationMs;
+    player.snapshot.positionMs = dur > 0 ? Math.min(p.positionMs, dur) : p.positionMs;
+    if (p.durationMs > 0) player.snapshot.durationMs = p.durationMs;
+    player.snapshot.bufferedMs = p.bufferedMs;
+  });
 
   await listen<PlaybackSnapshot>("spomori://player-state", (e) => {
+    const incomingGen = e.payload.playbackGen ?? 0;
+    const curGen = player.snapshot.playbackGen ?? 0;
+    if (incomingGen > 0 && incomingGen < curGen) return;
+    const prevUri = player.snapshot.currentTrack?.uri ?? "";
+    const nextUri = e.payload.currentTrack?.uri ?? "";
     player.snapshot = e.payload;
+    // Ensure instant zero-desync UI when switching tracks
+    if (nextUri !== prevUri && e.payload.status === "buffering") {
+      player.snapshot.positionMs = 0;
+    }
   });
 
   await listen("spomori://queue-updated", async () => {
@@ -91,6 +112,10 @@ export async function initPlayerStore() {
 }
 
 export async function sendCmd(cmd: PlayerCommand) {
+  // Optimistically clear stale position on track switch so previous track's timestamp/lyrics never flash
+  if (cmd.type === "next" || cmd.type === "previous" || cmd.type === "playTrack" || cmd.type === "playContext") {
+    player.snapshot.positionMs = 0;
+  }
   try {
     await api.dispatch(cmd);
   } catch (e: unknown) {

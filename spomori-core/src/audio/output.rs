@@ -45,8 +45,8 @@ impl AudioSink {
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
 
-        // 2.0-second atomic stereo frame ring buffer per deck
-        let ring_cap = (sample_rate as usize) * 2;
+        // 3.0-second lock-free stereo frame ring buffer per deck (BT A2DP + mobile network safe)
+        let ring_cap = (sample_rate as usize) * 3;
         let (a_tx, a_rx) = RingBuffer::<StereoFrame>::new(ring_cap);
         let (b_tx, b_rx) = RingBuffer::<StereoFrame>::new(ring_cap);
         let (cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(128);

@@ -108,6 +108,8 @@ pub fn spawn_event_bridge(
                         duration_ms,
                         buffered_ms,
                         is_playing,
+                        playback_gen,
+                        track_uri,
                     } => {
                         let _ = app.emit(
                             "spomori://player-tick",
@@ -115,7 +117,9 @@ pub fn spawn_event_bridge(
                                 "positionMs": position_ms,
                                 "durationMs": duration_ms,
                                 "bufferedMs": buffered_ms,
-                                "isPlaying": is_playing
+                                "isPlaying": is_playing,
+                                "playbackGen": playback_gen,
+                                "trackUri": track_uri
                             }),
                         );
                         // Scrobble once per track when >= min(duration/2, 4 min) and duration >= 30s

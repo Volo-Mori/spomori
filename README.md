@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/Volo-Mori/spomori/releases/latest">
-    <img src="https://img.shields.io/badge/release-v1.5.0-1DB954?style=flat-square&logo=github" alt="Release v1.5.0" />
+    <img src="https://img.shields.io/badge/release-v2.0.0-1DB954?style=flat-square&logo=github" alt="Release v2.0.0" />
   </a>
   <img src="https://img.shields.io/badge/Rust-spomori--core-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/Tauri-2.x-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
@@ -32,7 +32,7 @@
 
 ## Why Spomori
 
-| Metric | Spomori v1.5.0 | Typical Electron Client |
+| Metric | Spomori v2.0.0 | Typical Electron Client |
 | :--- | :--- | :--- |
 | **Initial Frontend Bundle** | **`~68 kB`** gzipped (JS + CSS, lazy chunks) | Multi-MB JS bundle |
 | **Windows Host RAM** | **`~41 MB`** (zero Electron, zero FFmpeg) | 300–600+ MB |

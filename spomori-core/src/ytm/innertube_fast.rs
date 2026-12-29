@@ -222,6 +222,26 @@ impl InnerTubeFastResolver {
         }
     }
 
+    /// Pre-warms DNS/TLS/HTTP2, `visitorData`, and `INNERTUBE_API_KEY` in the background
+    /// so the very first user play tap pays 0 ms for session negotiation.
+    pub async fn warm_session(&self) {
+        let already_warm = {
+            let guard = self.visitor.read().await;
+            guard
+                .as_ref()
+                .is_some_and(|s| s.fetched_at.elapsed() < VISITOR_TTL)
+        };
+        if already_warm {
+            return;
+        }
+        let sess = self.get_visitor_session("dQw4w9WgXcQ", false).await;
+        tracing::debug!(
+            "InnerTube session pre-warmed (visitor={}, api_key={})",
+            sess.is_some(),
+            sess.as_ref().and_then(|s| s.api_key.as_ref()).is_some()
+        );
+    }
+
     async fn get_visitor_session(&self, video_id: &str, force_refresh: bool) -> Option<VisitorSession> {
         if !force_refresh {
             let guard = self.visitor.read().await;
@@ -669,5 +689,25 @@ mod tests {
         resolver.reset_cooldowns();
         let g = resolver.cooldowns.lock().unwrap();
         assert!(g.iter().all(|c| c.is_none()));
+    }
+
+    #[tokio::test]
+    async fn warm_session_returns_immediately_when_visitor_cached_and_fresh() {
+        let resolver = InnerTubeFastResolver::new();
+        {
+            let mut guard = resolver.visitor.write().await;
+            *guard = Some(VisitorSession {
+                visitor_data: "cached_vd".into(),
+                api_key: Some("cached_key".into()),
+                fetched_at: Instant::now(),
+            });
+        }
+        resolver.reset_cooldowns();
+        // Should return instantly without overwriting the cached fresh session
+        resolver.warm_session().await;
+        let guard = resolver.visitor.read().await;
+        let sess = guard.as_ref().unwrap();
+        assert_eq!(sess.visitor_data, "cached_vd");
+        assert_eq!(sess.api_key.as_deref(), Some("cached_key"));
     }
 }

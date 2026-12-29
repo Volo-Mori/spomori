@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use tokio::runtime::Handle;
@@ -163,6 +163,11 @@ impl PlaybackEngine {
         });
 
         engine.spawn_ticker();
+        // Boot pre-warm: fetch InnerTube visitorData + API key + warm DNS/TLS/HTTP2 in background
+        let ytm_warm = engine.ytm.clone();
+        engine.rt.spawn(async move {
+            ytm_warm.warm_session().await;
+        });
         engine
     }
 
@@ -874,6 +879,7 @@ impl PlaybackEngine {
     }
 
     fn start_track_by_uri(self: &Arc<Self>, track_uri: String, start_ms: u64) {
+        let t_start = Instant::now();
         self.cancel_current_decode();
         let cancel = Arc::new(AtomicBool::new(false));
         *self.decode_cancel.lock().unwrap() = Some(cancel.clone());
@@ -910,8 +916,19 @@ impl PlaybackEngine {
         self.ban_skip_depth.store(0, Ordering::Relaxed);
         self.active_skip_segments.lock().unwrap().clear();
 
-        let (prefer_opus, budget_bytes, replaygain_on, trim_silence, sb_enabled, ctx_uri, lookahead) = {
+        let (prefer_opus, budget_bytes, replaygain_on, trim_silence, sb_enabled, ctx_uri, lookahead, prev_play) = {
             let mut st = self.state.lock().unwrap();
+            let prev = st.active_play_id.map(|row_id| {
+                let dur = st.snapshot.duration_ms;
+                let listened = st.active_listened_ms;
+                let completed = dur > 0 && listened * 10 >= dur * 8;
+                (row_id, listened, completed)
+            });
+            st.active_play_id = None;
+            st.active_listened_ms = 0;
+            st.active_last_flush_ms = 0;
+            st.active_last_tick_pos_ms = None;
+
             st.snapshot.status = PlaybackStatus::Buffering;
             st.snapshot.current_track = Some(track.clone());
             st.snapshot.position_ms = start_ms;
@@ -926,33 +943,17 @@ impl PlaybackEngine {
                 st.settings.sponsorblock_enabled,
                 st.snapshot.context_uri.clone(),
                 st.queue.lookahead(2),
+                prev,
             )
         };
         self.emit_state();
 
-        let cover_local = track
-            .artwork_url
-            .as_deref()
-            .and_then(|u| self.cache.materialize_artwork_path(u).ok().flatten());
-        self.media_controls
-            .set_metadata(&track, cover_local.as_deref());
-
-        // Flush previous track's accumulated listening time before switching
-        self.flush_active_play_history(false);
-        let new_play_id = self
-            .db
-            .write(|c| state_repo::record_play(c, &track.uri, ctx_uri.as_deref(), 0, false))
-            .ok();
-        {
-            let mut st = self.state.lock().unwrap();
-            st.active_play_id = new_play_id;
-            st.active_listened_ms = 0;
-            st.active_last_flush_ms = 0;
-            st.active_last_tick_pos_ms = None;
-        }
-
         let engine = self.clone();
+        let track_hk = track.clone();
+        let cancel_hk = cancel.clone();
+        let ctx_hk = ctx_uri.clone();
         self.rt.spawn(async move {
+            let t_cache_start = Instant::now();
             let is_local = track.source == "local" || track.uri.starts_with("local://");
             // 1. Check local file or unified cache first (offline / pinned / previously streamed)
             let cached_file = if is_local {
@@ -962,13 +963,17 @@ impl PlaybackEngine {
             } else {
                 engine.cache.lookup_audio_file(&track.uri).ok().flatten()
             };
+            let t_cache_lookup_ms = t_cache_start.elapsed().as_millis() as u64;
 
+            let mut t_yt_match_ms = 0u64;
             let (video_id, stream_opt) = if let Some((path, mime)) = cached_file {
                 (None, Some((path, mime)))
             } else {
                 // 2. Smart match (ISRC -> ATV -> duration/variant guard)
+                let t_match_start = Instant::now();
                 let matched = match engine.matcher.resolve_or_match(&track).await {
                     Ok(m) => {
+                        t_yt_match_ms = t_match_start.elapsed().as_millis() as u64;
                         let _ = engine.events.send(PlayerEvent::MatchResolved {
                             track_uri: track.uri.clone(),
                             ytm_video_id: m.ytm_video_id.clone(),
@@ -1031,10 +1036,18 @@ impl PlaybackEngine {
             // Resolve remote stream URL asynchronously (non-blocking),
             // then open HttpRangeMediaSource inside the dedicated OS decode thread
             // so Handle::block_on NEVER panics inside a Tokio worker!
+            let mut t_resolve_ms = 0u64;
             let remote_resolved = if stream_opt.is_none() {
-                let vid = video_id.unwrap();
+                let Some(vid) = video_id else {
+                    engine.handle_playback_failure("Missing matched video id".into());
+                    return;
+                };
+                let t_res_start = Instant::now();
                 match engine.ytm.resolve_stream(&vid, prefer_opus).await {
-                    Ok(s) => Some(s),
+                    Ok(s) => {
+                        t_resolve_ms = t_res_start.elapsed().as_millis() as u64;
+                        Some(s)
+                    }
                     Err(e) => {
                         engine.handle_playback_failure(format!("Stream resolve failed: {e}"));
                         return;
@@ -1084,12 +1097,16 @@ impl PlaybackEngine {
             });
 
             let track_uri_clone = track.uri.clone();
+            let ttfa_uri = track.uri.clone();
             let track_rg = track.replaygain_db;
             let cache_clone = engine.cache.clone();
             let ytm_clone = engine.ytm.clone();
             let http_clone = engine.http.clone();
             let rt_clone = engine.rt.clone();
+            let rt_ttfa = engine.rt.clone();
             let eng_err = engine.clone();
+            let dec_frames_ttfa = dec_frames.clone();
+            let cancel_ttfa = cancel_dec.clone();
 
             // Dedicated OS thread: acquires deck mutex ONLY after previous cancelled decoder exits,
             // guaranteeing zero stale audio bleed and zero orphaned ring buffers!
@@ -1113,6 +1130,9 @@ impl PlaybackEngine {
                 }
                 dec_frames.store(0, Ordering::Relaxed);
                 dur_out.store(track.duration_ms, Ordering::Relaxed);
+
+                let mut t_first_chunk_ms = 0u64;
+                let mut ttfa_mode: &'static str = if is_local { "local" } else { "cached" };
 
                 let (media_source, hint_ext, gain_linear): (
                     Box<dyn symphonia_core::io::MediaSource>,
@@ -1140,7 +1160,9 @@ impl PlaybackEngine {
                     };
                     (Box::new(file), if ext.is_empty() { None } else { Some(ext) }, db_to_linear(rg_db))
                 } else {
-                    let resolved = remote_resolved.unwrap();
+                    let Some(resolved) = remote_resolved else {
+                        return;
+                    };
                     let ext = if resolved.mime_type.contains("webm") || resolved.mime_type.contains("opus") {
                         "webm"
                     } else {
@@ -1155,6 +1177,7 @@ impl PlaybackEngine {
                     } else {
                         0.0
                     };
+                    let t_chunk_start = Instant::now();
                     match HttpRangeMediaSource::open_remote(
                         track_uri_clone,
                         resolved,
@@ -1167,7 +1190,15 @@ impl PlaybackEngine {
                         rt_clone,
                         cancel_dec.clone(),
                     ) {
-                        Ok((src, _buf)) => (Box::new(src), Some(ext.into()), db_to_linear(rg_db)),
+                        Ok((src, _buf)) => {
+                            t_first_chunk_ms = t_chunk_start.elapsed().as_millis() as u64;
+                            ttfa_mode = if src.used_prewarm() {
+                                "remote_prewarm"
+                            } else {
+                                "remote"
+                            };
+                            (Box::new(src), Some(ext.into()), db_to_linear(rg_db))
+                        }
                         Err(e) => {
                             if !cancel_dec.load(Ordering::Acquire) {
                                 eng_err.handle_playback_failure(format!("Stream open failed: {e}"));
@@ -1177,6 +1208,7 @@ impl PlaybackEngine {
                     }
                 };
 
+                let t_pre_probe = Instant::now();
                 let res = run_decode_loop(
                     media_source,
                     DecodeParams {
@@ -1191,6 +1223,36 @@ impl PlaybackEngine {
                     dec_frames,
                     dur_out,
                     move |label| {
+                        let t_probe_ms = t_pre_probe.elapsed().as_millis() as u64;
+                        let t_post_probe = Instant::now();
+                        let dec_w = dec_frames_ttfa.clone();
+                        let cancel_w = cancel_ttfa.clone();
+                        let uri_w = ttfa_uri.clone();
+                        rt_ttfa.spawn(async move {
+                            let deadline = Instant::now() + Duration::from_secs(15);
+                            while dec_w.load(Ordering::Acquire) == 0 {
+                                if cancel_w.load(Ordering::Acquire) || Instant::now() >= deadline {
+                                    return;
+                                }
+                                tokio::time::sleep(Duration::from_millis(2)).await;
+                            }
+                            let t_first_pcm_ms = t_post_probe.elapsed().as_millis() as u64;
+                            let t_total_ttfa_ms = t_start.elapsed().as_millis() as u64;
+                            tracing::info!(
+                                target: "spomori::ttfa",
+                                track_uri = %uri_w,
+                                mode = ttfa_mode,
+                                t_cache_lookup_ms,
+                                t_yt_match_ms,
+                                t_resolve_ms,
+                                t_first_chunk_ms,
+                                t_probe_ms,
+                                t_first_pcm_ms,
+                                t_total_ttfa_ms,
+                                "ttfa"
+                            );
+                        });
+
                         let mut st = eng_codec.state.lock().unwrap();
                         st.snapshot.audio_codec = Some(label);
                         drop(st);
@@ -1208,6 +1270,39 @@ impl PlaybackEngine {
                     }
                 }
             });
+        });
+
+        // Off-critical-path housekeeping: flush previous history, record new play,
+        // materialize artwork, and update OS media controls alongside audio resolution.
+        let eng_hk = self.clone();
+        self.rt.spawn(async move {
+            if let Some((row_id, listened, completed)) = prev_play {
+                let _ = eng_hk.db.write(|c| {
+                    state_repo::update_play_history(c, row_id, listened, completed)
+                });
+            }
+            if !cancel_hk.load(Ordering::Acquire)
+                && let Ok(new_play_id) = eng_hk
+                    .db
+                    .write(|c| state_repo::record_play(c, &track_hk.uri, ctx_hk.as_deref(), 0, false))
+            {
+                let mut st = eng_hk.state.lock().unwrap_or_else(|e| e.into_inner());
+                if !cancel_hk.load(Ordering::Acquire) {
+                    st.active_play_id = Some(new_play_id);
+                }
+            }
+            if cancel_hk.load(Ordering::Acquire) {
+                return;
+            }
+            let cover_local = track_hk
+                .artwork_url
+                .as_deref()
+                .and_then(|u| eng_hk.cache.materialize_artwork_path(u).ok().flatten());
+            if !cancel_hk.load(Ordering::Acquire) {
+                eng_hk
+                    .media_controls
+                    .set_metadata(&track_hk, cover_local.as_deref());
+            }
         });
     }
 

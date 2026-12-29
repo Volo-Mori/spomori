@@ -40,12 +40,48 @@
     try { localStorage.removeItem(RECENT_KEY); } catch {}
   }
 
+  const PREFETCH_COOLDOWN_MS = 10_000;
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  let preResolving = false;
+  let lastPrefetchedUri = "";
+  let lastPrefetchedAt = 0;
+
+  function triggerInstantPrefetch(uri: string) {
+    cancelHoverPreResolve();
+    if (uri.startsWith("local://") || preResolving) return;
+    const now = Date.now();
+    if (uri === lastPrefetchedUri && now - lastPrefetchedAt < PREFETCH_COOLDOWN_MS) return;
+    preResolving = true;
+    lastPrefetchedUri = uri;
+    lastPrefetchedAt = now;
+    api.preResolveTrack(uri).catch(() => {}).finally(() => {
+      preResolving = false;
+    });
+  }
+
+  function scheduleHoverPreResolve(uri: string) {
+    cancelHoverPreResolve();
+    if (uri.startsWith("local://") || preResolving) return;
+    hoverTimer = setTimeout(() => triggerInstantPrefetch(uri), 80);
+  }
+
+  function cancelHoverPreResolve() {
+    if (hoverTimer) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+  }
+
   $effect(() => {
     if (initialQuery && initialQuery !== query) {
       query = initialQuery;
       active = true;
       runSearch(initialQuery);
     }
+    return () => {
+      cancelHoverPreResolve();
+      if (timer) clearTimeout(timer);
+    };
   });
 
   let searchSeq = 0;
@@ -162,7 +198,13 @@
         <div class="space-y-0.5">
           {#each tab === "all" ? results.tracks.slice(0, 6) : results.tracks as t, idx (t.uri)}
             <div role="row" tabindex="0" class="group flex items-center gap-3 py-2 md:px-3 rounded-md hover:bg-white/[0.08]">
-              <button onclick={() => { saveRecent(t); sendCmd({ type: "playContext", contextUri: `search:${query}`, trackUris: results!.tracks.map((x) => x.uri), startIndex: idx }); }} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer">
+              <button
+                onpointerdown={() => triggerInstantPrefetch(t.uri)}
+                onmouseenter={() => scheduleHoverPreResolve(t.uri)}
+                onmouseleave={cancelHoverPreResolve}
+                onclick={() => { saveRecent(t); sendCmd({ type: "playContext", contextUri: `search:${query}`, trackUris: results!.tracks.map((x) => x.uri), startIndex: idx }); }}
+                class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+              >
                 <CachedImage src={t.artworkUrl} alt={t.title} rounded="rounded-[4px]" className="w-12 h-12 md:w-10 md:h-10 shrink-0" />
                 <div class="min-w-0 flex-1">
                   <div class="text-[15px] md:text-sm font-medium text-white truncate">{t.title}</div>
@@ -191,7 +233,13 @@
       <div class="text-sm font-bold text-white mb-2">Recent searches</div>
       {#each recents as r (r.uri)}
         <div class="flex items-center gap-3 py-1.5">
-          <button onclick={() => sendCmd({ type: "playTrack", trackUri: r.uri })} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer">
+          <button
+            onpointerdown={() => triggerInstantPrefetch(r.uri)}
+            onmouseenter={() => scheduleHoverPreResolve(r.uri)}
+            onmouseleave={cancelHoverPreResolve}
+            onclick={() => sendCmd({ type: "playTrack", trackUri: r.uri })}
+            class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+          >
             <CachedImage src={r.artworkUrl} alt={r.title} rounded="rounded-[4px]" className="w-12 h-12 shrink-0" />
             <div class="min-w-0">
               <div class="text-[15px] font-medium text-white truncate">{r.title}</div>

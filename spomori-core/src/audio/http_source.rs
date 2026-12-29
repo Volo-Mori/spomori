@@ -151,6 +151,7 @@ pub struct HttpRangeMediaSource {
     cursor: u64,
     buffered_bytes: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    used_prewarm: bool,
 }
 
 impl Drop for HttpRangeMediaSource {
@@ -316,11 +317,13 @@ impl HttpRangeMediaSource {
 
         let mut chunks_done = vec![false; num_chunks];
         let mut initial_buffered = 0u64;
+        let mut used_prewarm = false;
         if let Some(pw_bytes) = try_consume_prewarm(&final_path, ext, &initial) {
             let mut f_ref = &file;
             if f_ref.seek(SeekFrom::Start(0)).is_ok() && f_ref.write_all(&pw_bytes).is_ok() {
                 let _ = f_ref.flush();
                 initial_buffered = pw_bytes.len() as u64;
+                used_prewarm = initial_buffered > 0;
                 let full_chunks = (pw_bytes.len() as u64 / CHUNK_SIZE) as usize;
                 for ci in 0..full_chunks {
                     if ci < chunks_done.len() {
@@ -360,11 +363,174 @@ impl HttpRangeMediaSource {
             cursor: 0,
             buffered_bytes: buffered_bytes.clone(),
             cancel,
+            used_prewarm,
         };
 
-        // Pre-fetch chunk 0 immediately so Symphonia probe() succeeds with zero stall
+        // Pre-fetch chunk 0 immediately (zero HEAD round-trip — uses initial.content_length directly)
+        // so Symphonia probe() succeeds with zero stall.
         let _ = src.ensure_chunk(0)?;
+        // Pipeline chunks 1 & 2 asynchronously right behind chunk 0 so Symphonia never stalls on RTT.
+        src.spawn_read_ahead(1, 2);
         Ok((src, buffered_bytes))
+    }
+
+    pub fn used_prewarm(&self) -> bool {
+        self.used_prewarm
+    }
+
+    /// Fires a lightweight non-blocking background range GET for `count` chunks starting at
+    /// `start_chunk`. Never holds `std::sync::Mutex` across `.await` and exits cleanly on cancel
+    /// or after `Drop` closes `st.file`.
+    fn spawn_read_ahead(&self, start_chunk: usize, count: usize) {
+        if count == 0 || self.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let (url, backend, total_len, should_skip) = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.promoted || st.full_response_eof || st.file.is_none() {
+                return;
+            }
+            let total = st.content_length;
+            let start = start_chunk as u64 * CHUNK_SIZE;
+            if total > 0 && start >= total {
+                return;
+            }
+            let all_done = (start_chunk..start_chunk + count).all(|ci| {
+                if total > 0 && (ci as u64 * CHUNK_SIZE) >= total {
+                    true
+                } else {
+                    ci < st.chunks_done.len() && st.chunks_done[ci]
+                }
+            });
+            (
+                st.stream_url.clone(),
+                st.source_backend.clone(),
+                total,
+                all_done,
+            )
+        };
+        if should_skip {
+            return;
+        }
+
+        let start = start_chunk as u64 * CHUNK_SIZE;
+        let batch_bytes = CHUNK_SIZE * count as u64;
+        let end = if total_len > 0 {
+            (start + batch_bytes - 1).min(total_len.saturating_sub(1))
+        } else {
+            start + batch_bytes - 1
+        };
+        let expected_len = if total_len > 0 {
+            end.saturating_sub(start) + 1
+        } else {
+            0
+        };
+        let range_hdr = bounded_range_header(start, batch_bytes, total_len);
+        let media_ua = crate::ytm::innertube_fast::user_agent_for_backend(&backend);
+        let http = self.http.clone();
+        let state = self.state.clone();
+        let buffered_bytes = self.buffered_bytes.clone();
+        let cancel = self.cancel.clone();
+        let part_path = self.part_path.clone();
+        let final_path = self.final_path.clone();
+        let final_rel = self.final_rel.clone();
+        let track_uri = self.track_uri.clone();
+        let cache = self.cache.clone();
+        let budget_bytes = self.budget_bytes;
+        let pin_on_complete = self.pin_on_complete;
+
+        self.rt.spawn(async move {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let cancel_poll = cancel.clone();
+            let fetched = tokio::select! {
+                r = async move {
+                    let mut req = http.get(&url).timeout(Duration::from_secs(8));
+                    if is_googlevideo_url(&url) {
+                        req = req.header(reqwest::header::USER_AGENT, media_ua);
+                    }
+                    req = req.header(RANGE, range_hdr);
+                    let resp = req.send().await.ok()?;
+                    if resp.status().as_u16() != 206 {
+                        return None;
+                    }
+                    resp.bytes().await.ok()
+                } => r,
+                _ = async move {
+                    while !cancel_poll.load(Ordering::Acquire) {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                } => None,
+            };
+            let Some(bytes) = fetched else {
+                return;
+            };
+            if bytes.is_empty() || cancel.load(Ordering::Acquire) {
+                return;
+            }
+            if expected_len > 0 && (bytes.len() as u64) < expected_len {
+                return;
+            }
+
+            let written_len = bytes.len() as u64;
+            let promote_info = {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                if cancel.load(Ordering::Acquire)
+                    || st.promoted
+                    || st.full_response_eof
+                    || st.file.is_none()
+                {
+                    return;
+                }
+                let chunks_covered = written_len.div_ceil(CHUNK_SIZE) as usize;
+                let last_idx = start_chunk + chunks_covered.saturating_sub(1);
+                if last_idx >= st.chunks_done.len() {
+                    st.chunks_done.resize(last_idx + 1, false);
+                }
+                let Some(f) = st.file.as_mut() else {
+                    return;
+                };
+                if f.seek(SeekFrom::Start(start)).is_err() || f.write_all(&bytes).is_err() {
+                    return;
+                }
+                let _ = f.flush();
+                let full_chunks = (written_len / CHUNK_SIZE) as usize;
+                for slot in &mut st.chunks_done[start_chunk..(start_chunk + full_chunks)] {
+                    *slot = true;
+                }
+                if st.content_length > 0 && start + written_len >= st.content_length {
+                    let tail = ((st.content_length - 1) / CHUNK_SIZE) as usize;
+                    if tail < st.chunks_done.len() {
+                        st.chunks_done[tail] = true;
+                    }
+                }
+                buffered_bytes.fetch_add(written_len, Ordering::Relaxed);
+                if !st.promoted && st.content_length > 0 && st.chunks_done.iter().all(|&d| d) {
+                    st.file.take();
+                    let total = st.content_length;
+                    let mime = st.mime_type.clone();
+                    if promote_file(&part_path, &final_path) {
+                        st.promoted = true;
+                        Some((total, mime))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((total, mime)) = promote_info {
+                let _ = cache.register_audio_file(
+                    &track_uri,
+                    &final_rel,
+                    &mime,
+                    total,
+                    pin_on_complete,
+                    budget_bytes,
+                );
+            }
+        });
     }
 
     fn ensure_open_file<'a>(&self, st: &'a mut SharedRangeState) -> Result<&'a mut File, std::io::Error> {
@@ -515,6 +681,12 @@ impl HttpRangeMediaSource {
                 }
                 Ok((200 | 206, content_range, Some(bytes))) => {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    // Re-check after releasing the lock during the HTTP fetch: pipelined
+                    // read-ahead may have already written this range and promoted part -> final
+                    // (leaving st.file either None or opened read-only).
+                    if st.promoted || st.full_response_eof {
+                        return Ok(true);
+                    }
                     if st.content_length == 0
                         && let Some(cr) = content_range
                             && let Some(tot) = parse_content_range_total(&cr) {
@@ -989,6 +1161,7 @@ mod tests {
 
     #[derive(Clone)]
     struct RecordedReq {
+        method: String,
         target: String,
         range: Option<String>,
     }
@@ -1023,7 +1196,9 @@ mod tests {
         let text = String::from_utf8_lossy(&buf);
         let mut lines = text.split("\r\n");
         let req_line = lines.next()?;
-        let target = req_line.split_whitespace().nth(1)?.to_string();
+        let mut req_parts = req_line.split_whitespace();
+        let method = req_parts.next()?.to_string();
+        let target = req_parts.next()?.to_string();
         let mut range = None;
         for line in lines {
             if let Some((k, v)) = line.split_once(':')
@@ -1031,7 +1206,7 @@ mod tests {
                     range = Some(v.trim().to_string());
                 }
         }
-        Some(RecordedReq { target, range })
+        Some(RecordedReq { method, target, range })
     }
 
     fn parse_range_bounds(range_hdr: &str) -> Option<(u64, u64)> {
@@ -1279,5 +1454,73 @@ mod tests {
         assert_eq!(tail[0], payload[payload.len() - 1]);
         // Next read at EOF returns 0 without 416 error
         assert_eq!(src.read(&mut tail).unwrap(), 0);
+    }
+
+    #[test]
+    fn mock_server_zero_head_and_pipelines_read_ahead_chunks_1_and_2() {
+        let payload = Arc::new(deterministic_payload(320_000)); // ~5 chunks (64 KiB each)
+        let total = payload.len() as u64;
+        let expected_sha = sha256_bytes(&payload);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let p_srv = payload.clone();
+        let (url, recorded) = rt.block_on(spawn_mock_range_server(move |req, _| {
+            if req.method == "HEAD" {
+                return (405, None, Vec::new());
+            }
+            let Some(rng) = req.range.as_deref() else {
+                return (400, None, Vec::new());
+            };
+            let Some((s, e)) = parse_range_bounds(rng) else {
+                return (400, None, Vec::new());
+            };
+            if s >= total {
+                return (416, Some(format!("bytes */{total}")), Vec::new());
+            }
+            let e = e.min(total - 1);
+            (
+                206,
+                Some(format!("bytes {s}-{e}/{total}")),
+                p_srv[s as usize..=e as usize].to_vec(),
+            )
+        }));
+
+        let (_dir, mut src) = open_mock_env(&rt, url, Some(total));
+        assert!(!src.used_prewarm());
+
+        // Wait briefly for the background pipelined read-ahead (chunks 1 & 2) to land
+        // BEFORE calling src.read()!
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if recorded.lock().unwrap().len() >= 2 {
+                let st = src.state.lock().unwrap();
+                if st.chunks_done.len() >= 3 && st.chunks_done[0] && st.chunks_done[1] && st.chunks_done[2] {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        {
+            let reqs = recorded.lock().unwrap();
+            assert_eq!(
+                reqs.iter().filter(|r| r.method.eq_ignore_ascii_case("HEAD")).count(),
+                0,
+                "open_remote must NEVER issue a HEAD request"
+            );
+            assert!(
+                reqs.len() >= 2,
+                "expected chunk 0 + pipelined read-ahead request, got {}",
+                reqs.len()
+            );
+            assert_eq!(reqs[0].range.as_deref(), Some("bytes=0-65535"));
+            assert_eq!(reqs[1].range.as_deref(), Some("bytes=65536-196607"));
+        }
+
+        // Verify the full file still assembles byte-for-byte with zero corruption
+        let mut out = Vec::new();
+        src.read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), payload.len());
+        assert_eq!(sha256_bytes(&out), expected_sha);
     }
 }

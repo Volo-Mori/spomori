@@ -31,18 +31,29 @@
   let containerEl = $state<HTMLDivElement | null>(null);
   let filter = $state("");
   let pendingPlayUri = $state<string | null>(null);
+  const PREFETCH_COOLDOWN_MS = 10_000;
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
   let preResolving = false;
+  let lastPrefetchedUri = "";
+  let lastPrefetchedAt = 0;
+
+  function triggerInstantPrefetch(uri: string) {
+    cancelHoverPreResolve();
+    if (uri.startsWith("local://") || preResolving) return;
+    const now = Date.now();
+    if (uri === lastPrefetchedUri && now - lastPrefetchedAt < PREFETCH_COOLDOWN_MS) return;
+    preResolving = true;
+    lastPrefetchedUri = uri;
+    lastPrefetchedAt = now;
+    api.preResolveTrack(uri).catch(() => {}).finally(() => {
+      preResolving = false;
+    });
+  }
 
   function scheduleHoverPreResolve(uri: string) {
-    if (hoverTimer) clearTimeout(hoverTimer);
+    cancelHoverPreResolve();
     if (uri.startsWith("local://") || preResolving) return;
-    hoverTimer = setTimeout(() => {
-      preResolving = true;
-      api.preResolveTrack(uri).catch(() => {}).finally(() => {
-        preResolving = false;
-      });
-    }, 350);
+    hoverTimer = setTimeout(() => triggerInstantPrefetch(uri), 80);
   }
 
   function cancelHoverPreResolve() {
@@ -212,6 +223,7 @@
               tabindex="0"
               ondblclick={() => playFromRow(windowOffset + idx, t)}
               oncontextmenu={(e) => { e.preventDefault(); ui.actionSheetTrack = t; }}
+              onpointerdown={() => triggerInstantPrefetch(t.uri)}
               onmouseenter={() => scheduleHoverPreResolve(t.uri)}
               onmouseleave={cancelHoverPreResolve}
               onkeydown={(e) => {

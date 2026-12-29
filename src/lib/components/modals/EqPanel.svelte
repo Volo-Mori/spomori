@@ -60,10 +60,33 @@
     return pts.join(" ");
   });
 
+  function haptic(kind = "light") {
+    try { (window as any).SpomoriAndroid?.haptic?.(kind); } catch {}
+  }
+
+  let rafDsp = 0;
+  let pendingDsp: Parameters<typeof updateDsp>[0] | null = null;
+  function updateDspLive(next: Parameters<typeof updateDsp>[0]) {
+    pendingDsp = next;
+    if (rafDsp) return;
+    rafDsp = requestAnimationFrame(() => {
+      rafDsp = 0;
+      if (pendingDsp) {
+        const d = pendingDsp;
+        pendingDsp = null;
+        void updateDsp(d);
+      }
+    });
+  }
+
   function onBandChange(idx: number, val: number) {
     const nextBands = [...eq.bandsDb];
     nextBands[idx] = val;
     updateEq({ ...eq, enabled: true, preset: "custom", bandsDb: nextBands });
+  }
+
+  function stopDrag(e: Event) {
+    e.stopPropagation();
   }
 </script>
 
@@ -72,28 +95,30 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     onclick={() => (ui.eqOpen = false)}
-    class="fixed inset-0 z-50 bg-black/60 flex items-end justify-end p-4 pb-24"
+    class="fixed inset-0 z-[70] bg-black/65 flex items-end md:justify-end p-0 md:p-4 md:pb-24"
   >
     <div
       onclick={(e) => e.stopPropagation()}
-      class="w-[560px] max-w-full max-h-[82vh] overflow-y-auto bg-[#181818] border border-white/10 rounded-xl shadow-2xl p-5 space-y-4"
+      class="w-full md:w-[560px] max-h-[86vh] overflow-y-auto bg-[#1E1E1E] md:bg-[#181818] border-t md:border border-white/10 rounded-t-[20px] md:rounded-xl shadow-2xl px-4 pt-2.5 md:p-5 space-y-4"
+      style="padding-bottom: max(1.25rem, env(safe-area-inset-bottom), var(--safe-bottom, 0px));"
     >
+      <div class="w-9 h-1 rounded-full bg-white/25 mx-auto md:hidden"></div>
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-sm font-bold text-white">DSP Studio & 10-Band EQ</h3>
-          <p class="text-[11px] text-[#8c8c8c]">
-            Pure-Rust zero-alloc · Auto-preamp: {preampDb.toFixed(1)} dB
+          <h3 class="text-sm font-bold text-white">Music Tuner & 10-Band EQ</h3>
+          <p class="text-[11px] text-[#a7a7a7] tabular-nums">
+            Live Rust DSP · Auto-preamp: {preampDb.toFixed(1)} dB
           </p>
         </div>
         <div class="flex items-center gap-2.5">
           <button
-            onclick={() => applyStudioPreset("normal")}
-            class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#242424] hover:bg-[#323232] text-[11px] text-[#d4d4d4] cursor-pointer"
+            onclick={() => { haptic("light"); applyStudioPreset("normal"); }}
+            class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#2a2a2a] hover:bg-[#363636] text-[11px] text-[#e5e5e5] cursor-pointer"
             title="Reset DSP & EQ to Normal"
           >
             <RotateCcw class="w-3 h-3" /> Reset
           </button>
-          <button onclick={() => (ui.eqOpen = false)} class="text-[#a7a7a7] hover:text-white cursor-pointer">
+          <button onclick={() => (ui.eqOpen = false)} class="w-8 h-8 flex items-center justify-center text-[#a7a7a7] hover:text-white cursor-pointer" aria-label="Close">
             <X class="w-4 h-4" />
           </button>
         </div>
@@ -101,13 +126,13 @@
 
       <!-- 1-Click DSP Studio Presets -->
       <div class="space-y-1.5">
-        <div class="text-[10px] font-semibold uppercase tracking-wider text-[#727272]">Studio Presets</div>
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-[#8c8c8c]">Studio Presets</div>
         <div class="flex flex-wrap gap-1.5">
           {#each DSP_PRESETS as p}
             <button
-              onclick={() => applyStudioPreset(p.id)}
-              class="px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors
-                {dsp.preset === p.id ? 'bg-[#1db954] text-black font-bold' : 'bg-[#252525] text-[#e0e0e0] hover:bg-[#323232]'}"
+              onclick={() => { haptic("light"); applyStudioPreset(p.id); }}
+              class="h-8 px-3 rounded-full text-xs font-medium cursor-pointer active:scale-95 transition-[background-color,transform]
+                {dsp.preset === p.id ? 'bg-[#1db954] text-black font-bold' : 'bg-[#2a2a2a] text-[#e0e0e0] hover:bg-[#363636]'}"
             >
               {p.label}
             </button>
@@ -115,83 +140,111 @@
         </div>
       </div>
 
-      <!-- Speed / Pitch / Stereo Reverb -->
-      <div class="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[#121212] border border-white/[0.06] text-xs">
-        <label class="space-y-1">
+      <!-- Speed / Pitch / Stereo Reverb (touch-action: none kills WebView scroll hijacking) -->
+      <div class="grid grid-cols-2 gap-3 p-3 rounded-xl bg-[#121212] border border-white/[0.06] text-xs" style="touch-action: none;">
+        <label class="space-y-1.5" onpointerdown={stopDrag} onpointermove={stopDrag} ontouchstart={stopDrag} ontouchmove={stopDrag}>
           <div class="flex justify-between text-[#b3b3b3]">
             <span>Speed</span>
-            <span class="font-mono text-white">{dsp.speed.toFixed(2)}x</span>
+            <span class="font-mono text-white tabular-nums">{dsp.speed.toFixed(2)}x</span>
           </div>
-          <input
-            type="range"
-            min="0.5"
-            max="2.0"
-            step="0.05"
-            value={dsp.speed}
-            oninput={(e) =>
-              updateDsp({ ...dsp, preset: "custom", speed: Number((e.currentTarget as HTMLInputElement).value) })}
-            class="sp-range w-full"
-          />
+          <div class="h-8 flex items-center">
+            <input
+              type="range"
+              min="0.5"
+              max="2.0"
+              step="0.05"
+              value={dsp.speed}
+              oninput={(e) =>
+                updateDspLive({ ...dsp, preset: "custom", speed: Number((e.currentTarget as HTMLInputElement).value) })}
+              onchange={(e) =>
+                updateDsp({ ...dsp, preset: "custom", speed: Number((e.currentTarget as HTMLInputElement).value) })}
+              class="sp-range w-full"
+              style="touch-action: none;"
+            />
+          </div>
         </label>
 
-        <label class="space-y-1">
+        <label class="space-y-1.5" onpointerdown={stopDrag} onpointermove={stopDrag} ontouchstart={stopDrag} ontouchmove={stopDrag}>
           <div class="flex justify-between text-[#b3b3b3]">
-            <span>Pitch {dsp.tapeLinked ? "(tape-linked)" : ""}</span>
-            <span class="font-mono text-white">{dsp.pitchSemitones > 0 ? "+" : ""}{dsp.pitchSemitones.toFixed(1)} st</span>
+            <span>Pitch {dsp.tapeLinked ? "(linked)" : ""}</span>
+            <span class="font-mono text-white tabular-nums">{dsp.pitchSemitones > 0 ? "+" : ""}{dsp.pitchSemitones.toFixed(1)} st</span>
           </div>
-          <input
-            type="range"
-            min="-12"
-            max="12"
-            step="0.5"
-            disabled={dsp.tapeLinked}
-            value={dsp.pitchSemitones}
-            oninput={(e) =>
-              updateDsp({
-                ...dsp,
-                preset: "custom",
-                pitchSemitones: Number((e.currentTarget as HTMLInputElement).value),
-              })}
-            class="sp-range w-full disabled:opacity-40"
-          />
+          <div class="h-8 flex items-center">
+            <input
+              type="range"
+              min="-12"
+              max="12"
+              step="0.5"
+              disabled={dsp.tapeLinked}
+              value={dsp.pitchSemitones}
+              oninput={(e) =>
+                updateDspLive({
+                  ...dsp,
+                  preset: "custom",
+                  pitchSemitones: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              onchange={(e) =>
+                updateDsp({
+                  ...dsp,
+                  preset: "custom",
+                  pitchSemitones: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              class="sp-range w-full disabled:opacity-40"
+              style="touch-action: none;"
+            />
+          </div>
         </label>
 
-        <label class="space-y-1">
+        <label class="space-y-1.5" onpointerdown={stopDrag} onpointermove={stopDrag} ontouchstart={stopDrag} ontouchmove={stopDrag}>
           <div class="flex justify-between text-[#b3b3b3]">
             <span>Reverb Mix</span>
-            <span class="font-mono text-white">{Math.round(dsp.reverbWet * 100)}%</span>
+            <span class="font-mono text-white tabular-nums">{Math.round(dsp.reverbWet * 100)}%</span>
           </div>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.02"
-            value={dsp.reverbWet}
-            oninput={(e) =>
-              updateDsp({ ...dsp, preset: "custom", reverbWet: Number((e.currentTarget as HTMLInputElement).value) })}
-            class="sp-range w-full"
-          />
+          <div class="h-8 flex items-center">
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.02"
+              value={dsp.reverbWet}
+              oninput={(e) =>
+                updateDspLive({ ...dsp, preset: "custom", reverbWet: Number((e.currentTarget as HTMLInputElement).value) })}
+              onchange={(e) =>
+                updateDsp({ ...dsp, preset: "custom", reverbWet: Number((e.currentTarget as HTMLInputElement).value) })}
+              class="sp-range w-full"
+              style="touch-action: none;"
+            />
+          </div>
         </label>
 
-        <label class="space-y-1">
+        <label class="space-y-1.5" onpointerdown={stopDrag} onpointermove={stopDrag} ontouchstart={stopDrag} ontouchmove={stopDrag}>
           <div class="flex justify-between text-[#b3b3b3]">
             <span>Room Size</span>
-            <span class="font-mono text-white">{Math.round(dsp.reverbRoomSize * 100)}%</span>
+            <span class="font-mono text-white tabular-nums">{Math.round(dsp.reverbRoomSize * 100)}%</span>
           </div>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.02"
-            value={dsp.reverbRoomSize}
-            oninput={(e) =>
-              updateDsp({
-                ...dsp,
-                preset: "custom",
-                reverbRoomSize: Number((e.currentTarget as HTMLInputElement).value),
-              })}
-            class="sp-range w-full"
-          />
+          <div class="h-8 flex items-center">
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.02"
+              value={dsp.reverbRoomSize}
+              oninput={(e) =>
+                updateDspLive({
+                  ...dsp,
+                  preset: "custom",
+                  reverbRoomSize: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              onchange={(e) =>
+                updateDsp({
+                  ...dsp,
+                  preset: "custom",
+                  reverbRoomSize: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              class="sp-range w-full"
+              style="touch-action: none;"
+            />
+          </div>
         </label>
 
         <label class="col-span-2 flex items-center gap-2 text-[#b3b3b3] cursor-pointer pt-0.5">

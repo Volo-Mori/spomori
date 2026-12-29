@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ArrowDown, Ban, Download, Heart, ListEnd, ListPlus, Plus, Wand2 } from "lucide-svelte";
+  import { ArrowDown, Ban, Download, Heart, ListEnd, ListPlus, Plus, User, Wand2 } from "lucide-svelte";
+  import { navigate } from "../../stores/router.svelte";
   import { api } from "../../ipc";
   import {
     downloadTrackOffline,
@@ -99,6 +100,14 @@
     ui.fixMatchTrack = target;
   }
 
+  function onGoToArtist() {
+    const target = ui.actionSheetTrack;
+    if (!target) return;
+    const artistUri = target.artists?.[0]?.uri || `name:${target.artistsDisplay}`;
+    close();
+    navigate({ view: "artist", uri: artistUri });
+  }
+
   function onBan() {
     const target = ui.actionSheetTrack;
     if (!target) return;
@@ -183,6 +192,10 @@
         <button onclick={onFixMatch} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
           <Wand2 class="w-5 h-5 text-[#b3b3b3]" />
           <span>Fix Match</span>
+        </button>
+        <button onclick={onGoToArtist} class="w-full h-12 flex items-center gap-4 text-[15px] cursor-pointer">
+          <User class="w-5 h-5 text-[#b3b3b3]" />
+          <span>Go to Artist</span>
         </button>
         <button onclick={onBan} class="w-full h-12 flex items-center gap-4 text-[15px] text-red-400 cursor-pointer">
           <Ban class="w-5 h-5" />

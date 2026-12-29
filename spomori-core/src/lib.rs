@@ -289,7 +289,26 @@ impl SpomoriRuntime {
     }
 
     pub async fn get_artist_detail(&self, uri: &str) -> Result<ArtistDetail, CoreError> {
-        self.spotify.get_artist(uri).await
+        if let Some(name) = uri.strip_prefix("name:") {
+            let client = ytm::artist::ArtistClient::new();
+            return client.fetch_artist_profile(name).await;
+        }
+        if let Some(id) = uri.strip_prefix("ytm:artist:") {
+            let client = ytm::artist::ArtistClient::new();
+            return client.fetch_artist_profile(id).await;
+        }
+        match self.spotify.get_artist(uri).await {
+            Ok(detail) if !detail.name.is_empty() && !detail.top_tracks.is_empty() => Ok(detail),
+            Ok(detail) if !detail.name.is_empty() => {
+                let client = ytm::artist::ArtistClient::new();
+                client.fetch_artist_profile(&detail.name).await.or(Ok(detail))
+            }
+            Err(_) => {
+                let client = ytm::artist::ArtistClient::new();
+                client.fetch_artist_profile(uri).await
+            }
+            Ok(detail) => Ok(detail),
+        }
     }
 
     pub async fn sync_spotify_library(&self) -> Result<LibrarySyncStats, CoreError> {

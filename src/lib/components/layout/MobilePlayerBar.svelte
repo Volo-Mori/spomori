@@ -38,8 +38,8 @@
   <div
     role="region"
     aria-label="Mini player"
-    class="glass-surface flex md:hidden items-center gap-2.5 mx-2 mb-1.5 h-[58px] px-2.5 rounded-[12px] border border-white/[0.09] shadow-[0_8px_28px_rgba(0,0,0,0.55)] relative overflow-hidden shrink-0 transition-[background-color,background-image,transform] duration-400 active:scale-[0.985]"
-    style="background-color: rgba(22, 22, 26, 0.78); background-image: linear-gradient(100deg, {bg}66, {bg}2e 65%, rgba(20,20,24,0.45));"
+    class="flex md:hidden items-center gap-2.5 mx-2 mb-1.5 h-[56px] px-2.5 rounded-[8px] border-t border-white/[0.08] shadow-[0_6px_22px_rgba(0,0,0,0.45)] relative overflow-hidden shrink-0 transition-[background-color,background-image,transform] duration-300 active:scale-[0.985]"
+    style="background-color: #242424; background-image: linear-gradient(90deg, {bg}99, {bg}66);"
     ontouchstart={onTouchStart}
     ontouchmove={onTouchMove}
     ontouchend={onTouchEnd}

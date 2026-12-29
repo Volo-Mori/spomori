@@ -3,6 +3,7 @@
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
+  import { navigate } from "../../stores/router.svelte";
   import { ui } from "../../stores/ui.svelte";
   import { formatDuration, type LyricsDoc, type QueueView } from "../../types";
   import CachedImage from "../common/CachedImage.svelte";
@@ -119,15 +120,11 @@
 {#if open && track}
   <div
     class="sheet-enter fixed inset-0 z-50 flex flex-col text-white overflow-hidden {sheetDragY > 0 ? 'rounded-t-[24px]' : ''} transition-[transform,border-radius] {sheetDragY > 0 ? 'duration-0' : 'duration-200'}"
-    style="background-color: #0b0b0d; background-image: linear-gradient(180deg, {accent}cc 0%, #0b0b0d 76%); transform: translate3d(0, {sheetDragY}px, 0);"
+    style="background-color: #121212; background-image: linear-gradient(180deg, {accent} 0%, #121212 72%); transform: translate3d(0, {sheetDragY}px, 0);"
     role="dialog"
     tabindex="-1"
     aria-label="Now Playing"
   >
-    <!-- Ambient drifting palette orbs (GPU transform only) -->
-    <div class="ambient-orb pointer-events-none absolute -top-24 -left-16 w-80 h-80 rounded-full opacity-40 blur-3xl" style="background: {accent};"></div>
-    <div class="ambient-orb pointer-events-none absolute top-1/3 -right-20 w-72 h-72 rounded-full opacity-25 blur-3xl" style="background: {accent}; animation-delay: -6s;"></div>
-
     <!-- Pinned non-scrolling safe-area top scrim so scrolling never hits the status clock -->
     <div class="shrink-0 relative z-10" style="height: max(env(safe-area-inset-top), var(--safe-top, 0px), 16px);"></div>
     <div
@@ -192,7 +189,16 @@
     <div class="px-6 flex items-center justify-between gap-3">
       <div class="min-w-0 flex-1">
         <div class="text-[22px] font-bold truncate leading-tight">{track.title}</div>
-        <div class="text-[15px] text-white/75 truncate mt-0.5">{track.artistsDisplay}</div>
+        <button
+          onclick={() => {
+            const artistUri = track.artists?.[0]?.uri || `name:${track.artistsDisplay}`;
+            onclose();
+            navigate({ view: "artist", uri: artistUri });
+          }}
+          class="text-[15px] text-white/75 hover:text-white truncate mt-0.5 block text-left cursor-pointer"
+        >
+          {track.artistsDisplay}
+        </button>
       </div>
       <button onclick={() => toggleLike(track.uri)} class="w-10 h-10 -mr-2 flex items-center justify-center shrink-0 cursor-pointer" aria-label="Like">
         <Heart class="w-7 h-7 {isLiked ? 'text-[#1db954] fill-[#1db954]' : 'text-white/85'}" />
@@ -296,6 +302,31 @@
         <div class="text-sm text-white/80">Tap expand to search or view lyrics.</div>
       {/if}
     </div>
+
+    <!-- About the artist card (1:1 Spotify Now Playing) -->
+    <button
+      onclick={() => {
+        const artistUri = track.artists?.[0]?.uri || `name:${track.artistsDisplay}`;
+        onclose();
+        navigate({ view: "artist", uri: artistUri });
+      }}
+      class="mx-4 mt-4 w-[calc(100%-2rem)] rounded-[14px] bg-[#1E1E1E] border border-white/[0.06] overflow-hidden text-left cursor-pointer active:scale-[0.985] transition-transform"
+    >
+      {#if track.artworkUrl}
+        <div class="h-32 w-full overflow-hidden relative">
+          <img src={track.artworkUrl} alt={track.artistsDisplay} class="w-full h-full object-cover opacity-80" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#1E1E1E] via-transparent to-black/30"></div>
+          <span class="absolute top-3 left-3 text-[11px] font-bold text-white drop-shadow">About the artist</span>
+        </div>
+      {/if}
+      <div class="px-4 py-3 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-[16px] font-bold text-white truncate">{track.artistsDisplay}</div>
+          <div class="text-[12px] text-[#b3b3b3]">Tap to open full artist profile</div>
+        </div>
+        <span class="h-7 px-3 rounded-full border border-white/35 text-[11px] font-bold text-white flex items-center shrink-0">View</span>
+      </div>
+    </button>
     </div>
     <!-- Pinned bottom nav scrim so Samsung 3-button icons never collide with Lyrics text -->
     <div class="shrink-0 bg-[#121212]/90" style="height: max(env(safe-area-inset-bottom), var(--safe-bottom, 0px));"></div>

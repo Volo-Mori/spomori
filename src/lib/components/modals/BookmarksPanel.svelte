@@ -90,7 +90,7 @@
             <div class="group flex items-center justify-between rounded-lg bg-white/[0.04] px-3 py-2 hover:bg-white/[0.08]">
               <button class="min-w-0 flex-1 text-left" onclick={() => jump(bm)}>
                 <div class="flex items-center gap-2">
-                  <span class="rounded bg-[#1DB954]/20 px-1.5 py-0.5 text-[11px] font-semibold text-[#1DB954]">
+                  <span class="rounded bg-[#1DB954]/20 px-1.5 py-0.5 text-[11px] font-semibold text-[#1DB954] tabular-nums">
                     {formatDuration(bm.positionMs)}
                   </span>
                   <span class="truncate text-xs font-medium text-white">{bm.trackTitle}</span>

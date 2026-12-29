@@ -22,8 +22,15 @@ android {
         applicationId = "app.spomori.desktop"
         minSdk = 26
         targetSdk = 35
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        val rawVerName = tauriProperties.getProperty("tauri.android.versionName", "1.0.0")
+        val verParts = rawVerName.split(".").mapNotNull { it.toIntOrNull() }
+        val monotonicCode = if (verParts.size >= 3) {
+            verParts[0] * 1_000_000 + verParts[1] * 10_000 + verParts[2] * 100
+        } else {
+            tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+        }
+        versionCode = monotonicCode
+        versionName = rawVerName
     }
     signingConfigs {
         create("release") {

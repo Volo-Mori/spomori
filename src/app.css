@@ -21,6 +21,22 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+html, body {
+  overscroll-behavior-y: contain;
+  touch-action: manipulation;
+}
+
+button, [role="button"], nav {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+input, textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 button:focus:not(:focus-visible),
 [role="button"]:focus:not(:focus-visible) {
   outline: none;
@@ -32,6 +48,19 @@ button:focus:not(:focus-visible),
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Native touch feel: hide all scrollbars on mobile/touch WebViews */
+@media (max-width: 767px), (pointer: coarse) {
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
 }
 
 /* Pure-CSS 3-bar green playing equalizer (0% JS timer overhead) */
@@ -59,23 +88,32 @@ button:focus:not(:focus-visible),
 .eq-bars span:nth-child(3) { animation-delay: 0.36s; animation-duration: 0.8s; }
 .eq-bars.paused span { animation-play-state: paused; transform: scaleY(0.35); }
 
-/* Crisp thin scrollbars matching Spotify desktop */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
+/* Ultra-thin hover-reveal scrollbars on desktop */
+@media (min-width: 768px) and (pointer: fine) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *:hover {
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 9999px;
+  }
+  *:hover::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.34);
+  }
 }
 
 input[type="range"].sp-range {

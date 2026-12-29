@@ -32,7 +32,7 @@
   <div
     role="region"
     aria-label="Mini player"
-    class="flex md:hidden items-center gap-2.5 mx-2 mb-1.5 h-[56px] px-2.5 rounded-[8px] relative overflow-hidden shrink-0 transition-[background-color,background-image] duration-300"
+    class="flex md:hidden items-center gap-2.5 mx-2 mb-1.5 h-[56px] px-2.5 rounded-[8px] border-t border-white/[0.08] relative overflow-hidden shrink-0 transition-[background-color,background-image,transform] duration-400 active:scale-[0.985]"
     style="background-color: #282828; background-image: linear-gradient(90deg, {bg}66, {bg}44);"
     ontouchstart={onTouchStart}
     ontouchend={onTouchEnd}
@@ -44,7 +44,7 @@
           {track.title}<span class="text-white/60 font-normal"> · {track.artistsDisplay}</span>
         </div>
         {#if snap.audioCodec}
-          <div class="text-[10px] font-semibold text-[#1db954] tracking-wide truncate mt-0.5 uppercase">{snap.audioCodec}</div>
+          <div class="text-[10px] font-semibold text-[#1db954] tracking-wide truncate mt-0.5 uppercase tabular-nums">{snap.audioCodec}</div>
         {/if}
       </div>
     </button>
@@ -62,8 +62,8 @@
       </button>
     </div>
 
-    <div class="absolute bottom-0 left-2 right-2 h-[2px] bg-white/25 rounded-full overflow-hidden pointer-events-none">
-      <div class="h-full {isPlaying ? 'bg-[#1db954]' : 'bg-white'} transition-[width] duration-200" style="width: {pct}%;"></div>
+    <div class="absolute bottom-0 left-2 right-2 h-[2px] bg-white/20 rounded-full overflow-hidden pointer-events-none">
+      <div class="h-full rounded-full {isPlaying ? 'bg-[#1db954]' : 'bg-white'} transition-[width] duration-200" style="width: {pct}%;"></div>
     </div>
   </div>
 {/if}

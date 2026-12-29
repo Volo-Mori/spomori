@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/Volo-Mori/spomori/releases/latest">
-    <img src="https://img.shields.io/badge/release-v1.0.1-1DB954?style=flat-square&logo=github" alt="Release v1.0.1" />
+    <img src="https://img.shields.io/badge/release-v1.2.1-1DB954?style=flat-square&logo=github" alt="Release v1.2.1" />
   </a>
   <img src="https://img.shields.io/badge/Rust-spomori--core-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/Tauri-2.x-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
@@ -32,14 +32,14 @@
 
 ## Why Spomori
 
-| Metric | Spomori v1.0.1 | Typical Electron Client |
+| Metric | Spomori v1.2.1 | Typical Electron Client |
 | :--- | :--- | :--- |
-| **Initial Frontend Bundle** | **`63.3 kB`** gzipped (JS + CSS, lazy chunks) | Multi-MB JS bundle |
+| **Initial Frontend Bundle** | **`~66 kB`** gzipped (JS + CSS, lazy chunks) | Multi-MB JS bundle |
 | **Windows Host RAM** | **`~41 MB`** (zero Electron, zero FFmpeg) | 300–600+ MB |
 | **Android APK Size** | **`~18 MB`** release (16 KB ELF aligned) | 80–150+ MB |
 | **Audio Engine** | Pure-Rust dual-deck (`rtrb` + `cpal` / AAudio) | Chromium media pipeline |
 | **Streaming Stack** | Pure-Rust InnerTube `VISIONOS` + HTTP/2 range pool | External Node/Python helpers |
-| **Automated Tests** | **`100+`** deterministic unit & mock-TCP tests | — |
+| **Automated Tests** | **`112`** deterministic unit & mock-TCP tests | — |
 | **Static Checks** | **`0`** Clippy warnings &middot; **`0`** Svelte warnings | — |
 
 ## Architecture

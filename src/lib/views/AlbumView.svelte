@@ -67,12 +67,12 @@
             })}
           class="w-full flex items-center gap-4 px-3 py-2.5 rounded-md hover:bg-white/[0.08] text-left cursor-pointer"
         >
-          <span class="w-6 text-center text-sm text-[#a7a7a7]">{t.trackNumber ?? idx + 1}</span>
+          <span class="w-6 text-center text-sm text-[#a7a7a7] tabular-nums">{t.trackNumber ?? idx + 1}</span>
           <div class="min-w-0 flex-1">
             <div class="text-sm font-medium text-white truncate">{t.title}</div>
             <div class="text-xs text-[#a7a7a7] truncate">{t.artistsDisplay}</div>
           </div>
-          <span class="text-xs font-mono text-[#a7a7a7]">{formatDuration(t.durationMs)}</span>
+          <span class="text-xs font-mono text-[#a7a7a7] tabular-nums">{formatDuration(t.durationMs)}</span>
         </button>
       {/each}
     </div>

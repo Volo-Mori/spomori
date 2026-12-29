@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, Heart, ListMusic, Maximize2, Moon, MoreVertical, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersHorizontal } from "lucide-svelte";
+  import { Check, ChevronDown, Heart, ListMusic, Maximize2, Moon, MoreVertical, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersHorizontal } from "lucide-svelte";
   import { api } from "../../ipc";
   import { library, toggleLike } from "../../stores/library.svelte";
   import { player, sendCmd } from "../../stores/player.svelte";
@@ -24,6 +24,7 @@
   let queueView = $state<QueueView | null>(null);
   let queueOpen = $state(false);
   let sleepOpen = $state(false);
+  let selectedSleep = $state<string>("off");
   let artSwipeX = 0;
   let collapseStartY = 0;
 
@@ -229,28 +230,6 @@
       </div>
     </div>
 
-    {#if sleepOpen}
-      <div class="mx-4 mt-3 rounded-2xl bg-[#282828] p-4">
-        <div class="text-[14px] font-bold mb-2.5">Sleep Timer</div>
-        <div class="grid grid-cols-3 gap-2">
-          {#each [15, 30, 45, 60] as mins}
-            <button
-              onclick={() => { haptic("light"); sendCmd({ type: "setSleepTimer", mode: { kind: "minutes", minutes: mins } }); sleepOpen = false; }}
-              class="h-9 rounded-full bg-white/10 text-xs font-semibold text-white cursor-pointer"
-            >{mins} min</button>
-          {/each}
-          <button
-            onclick={() => { haptic("light"); sendCmd({ type: "setSleepTimer", mode: { kind: "endOfTrack" } }); sleepOpen = false; }}
-            class="h-9 rounded-full bg-white/10 text-xs font-semibold text-white cursor-pointer"
-          >End track</button>
-          <button
-            onclick={() => { haptic("light"); sendCmd({ type: "setSleepTimer", mode: { kind: "off" } }); sleepOpen = false; }}
-            class="h-9 rounded-full bg-red-500/20 text-xs font-semibold text-red-200 cursor-pointer"
-          >Off</button>
-        </div>
-      </div>
-    {/if}
-
     {#if queueOpen && upcomingTracks.length > 0}
       <div class="mx-4 mt-4 rounded-2xl bg-[#282828] p-4 space-y-2">
         <div class="text-[15px] font-bold">Up Next</div>
@@ -295,4 +274,47 @@
     <!-- Pinned bottom nav scrim so Samsung 3-button icons never collide with Lyrics text -->
     <div class="shrink-0 bg-[#121212]/90" style="height: max(env(safe-area-inset-bottom), var(--safe-bottom, 0px));"></div>
   </div>
+
+  {#if sleepOpen}
+    <div
+      class="fixed inset-0 z-[60] flex items-end bg-black/60"
+      role="presentation"
+      onclick={(e) => { if (e.target === e.currentTarget) sleepOpen = false; }}
+    >
+      <div
+        class="w-full rounded-t-[20px] bg-[#1E1E1E] border-t border-white/[0.08] px-4 pt-2.5 text-white shadow-2xl"
+        style="padding-bottom: max(env(safe-area-inset-bottom), var(--safe-bottom, 0px), 16px);"
+        role="dialog"
+        aria-label="Sleep Timer"
+      >
+        <div class="w-9 h-1 rounded-full bg-white/25 mx-auto mb-3"></div>
+        <div class="text-[16px] font-bold text-center mb-3">Sleep Timer</div>
+        <div class="space-y-1">
+          {#each [
+            { id: "15", label: "15 min", mode: { kind: "minutes" as const, minutes: 15 } },
+            { id: "30", label: "30 min", mode: { kind: "minutes" as const, minutes: 30 } },
+            { id: "45", label: "45 min", mode: { kind: "minutes" as const, minutes: 45 } },
+            { id: "60", label: "60 min", mode: { kind: "minutes" as const, minutes: 60 } },
+            { id: "end", label: "End of track", mode: { kind: "endOfTrack" as const } },
+            { id: "off", label: "Turn off", mode: { kind: "off" as const } },
+          ] as opt (opt.id)}
+            <button
+              onclick={() => {
+                haptic("light");
+                selectedSleep = opt.id;
+                sendCmd({ type: "setSleepTimer", mode: opt.mode });
+                sleepOpen = false;
+              }}
+              class="w-full h-12 px-3 rounded-[10px] flex items-center justify-between text-[15px] font-medium active:scale-[0.98] transition-transform duration-100 cursor-pointer {opt.id !== 'off' && snap.sleepTimerActive && selectedSleep === opt.id ? 'text-[#1db954] bg-white/[0.06]' : opt.id === 'off' ? 'text-white/75' : 'text-white'}"
+            >
+              <span class="tabular-nums">{opt.label}</span>
+              {#if opt.id !== "off" && snap.sleepTimerActive && selectedSleep === opt.id}
+                <Check class="w-4 h-4 text-[#1db954]" />
+              {/if}
+            </button>
+          {/each}
+        </div>
+      </div>
+    </div>
+  {/if}
 {/if}

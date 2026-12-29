@@ -206,7 +206,7 @@
       </div>
     </div>
 
-    <div class="w-full flex items-center gap-2.5 text-[11px] font-mono text-[#a7a7a7]">
+    <div class="w-full flex items-center gap-2.5 text-[11px] font-mono tabular-nums text-[#a7a7a7]">
       <span class="w-9 text-right">{formatDuration(displayPos)}</span>
       <div class="relative flex-1 flex items-center">
         {#if loopAPct !== null && loopBPct !== null && loopBPct > loopAPct}

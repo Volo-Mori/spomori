@@ -67,7 +67,7 @@
                   <div class="text-sm font-medium text-white truncate">{t.title}</div>
                 </div>
                 <Play class="w-4 h-4 text-white opacity-0 group-hover:opacity-100" />
-                <span class="text-xs font-mono text-[#a7a7a7] w-11 text-right">{formatDuration(t.durationMs)}</span>
+                <span class="text-xs font-mono text-[#a7a7a7] w-11 text-right tabular-nums">{formatDuration(t.durationMs)}</span>
               </button>
             {/each}
           </div>

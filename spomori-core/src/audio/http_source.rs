@@ -636,7 +636,11 @@ impl HttpRangeMediaSource {
                     continue;
                 }
                 Ok((status, _, _)) => {
-                    return Err(std::io::Error::other(format!("HTTP range error {status}")));
+                    tracing::warn!(
+                        "HTTP range error {status} for {} (range={start}-{end}, total={total_len}, query_mode={used_query_range})",
+                        self.video_id
+                    );
+                    return Err(std::io::Error::other(format!("HTTP range error {status} ({start}-{end})")));
                 }
                 Err(e) => {
                     if transient_retries < RETRY_BACKOFF_MS.len() {
@@ -875,6 +879,10 @@ mod tests {
         let h2 = bounded_range_header(100_000, CHUNK_SIZE * 4, 120_000);
         assert_eq!(h2, "bytes=100000-119999");
         assert!(!h2.ends_with('-'));
+
+        // Exact EOF clamping prevents HTTP 416 off-by-one
+        let h3 = bounded_range_header(119_999, CHUNK_SIZE * 4, 120_000);
+        assert_eq!(h3, "bytes=119999-119999");
     }
 
     #[test]

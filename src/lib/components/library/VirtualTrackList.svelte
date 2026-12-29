@@ -17,10 +17,12 @@
     scope,
     contextUri,
     refreshKey = 0,
+    mobileFilterOpen = false,
   }: {
     scope: TrackScope;
     contextUri: string;
     refreshKey?: number;
+    mobileFilterOpen?: boolean;
   } = $props();
 
   const ROW_H = 56;
@@ -148,8 +150,8 @@
 </script>
 
 <div class="flex flex-col flex-1 min-h-0">
-  <!-- Inline Filter Toolbar -->
-  <div class="flex items-center justify-between gap-3 px-4 md:px-6 pb-3">
+  <!-- Inline Filter Toolbar (always shown on desktop; toggled via Filter pill on mobile) -->
+  <div class="{mobileFilterOpen ? 'flex' : 'hidden md:flex'} items-center justify-between gap-3 px-4 md:px-6 pb-3">
     <div class="relative flex-1 md:flex-none md:w-72">
       <Search class="w-4 h-4 text-[#8c8c8c] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
       <input

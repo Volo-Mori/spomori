@@ -15,6 +15,7 @@
   let refreshKey = $state(0);
   let editingName = $state(false);
   let draftName = $state("");
+  let mobileFilterOpen = $state(false);
 
   let scope = $derived<TrackScope>(fixedScope ?? { kind: "playlist", uri: uri ?? "" });
   let contextUri = $derived(uri ?? fixedScope?.kind ?? "library");
@@ -150,6 +151,12 @@
     {/if}
     <div class="flex items-center justify-between mt-2.5">
       <div class="flex items-center gap-2 text-[#b3b3b3]">
+        <button
+          onclick={() => (mobileFilterOpen = !mobileFilterOpen)}
+          class="h-8 px-3 rounded-full text-xs font-medium cursor-pointer {mobileFilterOpen ? 'bg-[#1db954] text-black' : 'bg-white/10 text-white'}"
+        >
+          Filter
+        </button>
         {#if uri && !fixedScope}
           <button onclick={downloadAll} class="h-8 px-3 rounded-full bg-white/10 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer" aria-label="Download offline"><Download class="w-3.5 h-3.5" /> Save</button>
           <button onclick={dedupeAll} class="h-8 px-3 rounded-full bg-white/10 text-xs font-medium text-white cursor-pointer">Dedupe</button>
@@ -262,5 +269,5 @@
     </div>
   </div>
 
-  <VirtualTrackList {scope} {contextUri} {refreshKey} />
+  <VirtualTrackList {scope} {contextUri} {refreshKey} {mobileFilterOpen} />
 </div>

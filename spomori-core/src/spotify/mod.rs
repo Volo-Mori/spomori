@@ -102,6 +102,7 @@ impl CatalogProvider for SpotifyCatalogClient {
         let mut offset = 0u32;
         let page = 100u32;
         let mut summary: Option<PlaylistSummary> = None;
+        let mut expected_total: Option<u32> = None;
 
         loop {
             let vars = json!({
@@ -110,26 +111,62 @@ impl CatalogProvider for SpotifyCatalogClient {
                 "limit": page,
                 "enableWatchFeedEntrypoint": false
             });
-            let raw = self.pathfinder.query("fetchPlaylist", vars, false).await?;
+            let mut raw_opt = None;
+            let mut last_err = None;
+            for attempt in 0..3u32 {
+                match self.pathfinder.query("fetchPlaylist", vars.clone(), false).await {
+                    Ok(v) => {
+                        raw_opt = Some(v);
+                        break;
+                    }
+                    Err(e) => {
+                        let retryable = matches!(
+                            e,
+                            CoreError::RateLimited(_) | CoreError::Network(_) | CoreError::StreamUnavailable(_)
+                        );
+                        last_err = Some(e);
+                        if !retryable || attempt == 2 {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                    }
+                }
+            }
+            let raw = match raw_opt {
+                Some(v) => v,
+                None => return Err(last_err.unwrap_or_else(|| CoreError::Internal("playlist page fetch failed".into()))),
+            };
             let (sum, batch, total) = parsers::parse_playlist(&raw, uri);
             if summary.is_none() {
                 summary = Some(sum);
             }
+            if total > 0 {
+                expected_total = Some(expected_total.map_or(total, |prev| prev.max(total)));
+            }
             let got = batch.len() as u32;
             all_tracks.extend(batch);
             offset += got;
-            if got == 0 || offset >= total || offset >= 10_000 {
+            let target = expected_total.unwrap_or(total);
+            if got == 0 || offset >= target || offset >= 10_000 {
                 break;
             }
         }
 
+        // Only replace the cached SQLite playlist atomically when the full set arrived
+        // (or if we already had no complete target), preventing transient partial overwrites.
         let mut final_sum = summary.ok_or_else(|| CoreError::NotFound(uri.to_string()))?;
-        final_sum.track_count = all_tracks.len() as u32;
+        let complete = expected_total.is_none_or(|t| all_tracks.len() as u32 >= t);
+        final_sum.track_count = expected_total.unwrap_or(all_tracks.len() as u32).max(all_tracks.len() as u32);
         let track_uris: Vec<String> = all_tracks.iter().map(|t| t.uri.clone()).collect();
         self.db.write(|conn| {
             tracks_repo::upsert_tracks_batch(conn, &all_tracks, false)?;
             playlists_repo::upsert_playlist(conn, &final_sum, None)?;
-            playlists_repo::replace_playlist_items(conn, &final_sum.uri, &track_uris)?;
+            if complete || !track_uris.is_empty() {
+                let existing = playlists_repo::get_playlist_track_uris(conn, &final_sum.uri)?;
+                if complete || track_uris.len() >= existing.len() {
+                    playlists_repo::replace_playlist_items(conn, &final_sum.uri, &track_uris)?;
+                }
+            }
             Ok(())
         })?;
         Ok((final_sum, all_tracks))

@@ -68,6 +68,13 @@ class MainActivity : TauriActivity() {
     attachJsBridgeIfNeeded()
   }
 
+  override fun onDestroy() {
+    MediaPlaybackService.commandSink = null
+    hostWebView = null
+    bridgeAttached = false
+    super.onDestroy()
+  }
+
   private fun attachJsBridgeIfNeeded(retriesLeft: Int = 12) {
     if (bridgeAttached) return
     val root = window.decorView as? ViewGroup ?: return

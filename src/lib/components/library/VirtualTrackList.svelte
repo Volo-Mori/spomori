@@ -18,15 +18,17 @@
     contextUri,
     refreshKey = 0,
     mobileFilterOpen = false,
+    scrollParentEl = null,
   }: {
     scope: TrackScope;
     contextUri: string;
     refreshKey?: number;
     mobileFilterOpen?: boolean;
+    scrollParentEl?: HTMLElement | null;
   } = $props();
 
   const ROW_H = 56;
-  const WINDOW_SIZE = 60;
+  const WINDOW_SIZE = 80;
 
   let containerEl = $state<HTMLDivElement | null>(null);
   let filter = $state("");
@@ -113,17 +115,45 @@
     debounceTimer = setTimeout(() => fetchWindow(0), 140);
   }
 
-  function onScroll() {
-    if (!containerEl) return;
-    const firstVis = Math.floor(containerEl.scrollTop / ROW_H);
-    const targetOffset = Math.max(0, firstVis - 15);
-    if (
-      Math.abs(targetOffset - windowOffset) >= 18 &&
-      (targetOffset + WINDOW_SIZE <= totalCount + 20 || windowOffset !== Math.max(0, totalCount - WINDOW_SIZE))
-    ) {
+  let rafId = 0;
+  function updateWindowFromScroll() {
+    const outer = scrollParentEl;
+    let relScroll = 0;
+    if (outer && containerEl && getComputedStyle(containerEl).overflowY !== "auto") {
+      const parentRect = outer.getBoundingClientRect();
+      const listRect = containerEl.getBoundingClientRect();
+      const listTopInScroll = listRect.top - parentRect.top + outer.scrollTop;
+      relScroll = Math.max(0, outer.scrollTop - listTopInScroll);
+    } else if (containerEl) {
+      relScroll = containerEl.scrollTop;
+    } else {
+      return;
+    }
+    const firstVis = Math.floor(relScroll / ROW_H);
+    const maxOffset = Math.max(0, totalCount - WINDOW_SIZE);
+    const targetOffset = Math.min(maxOffset, Math.max(0, firstVis - 18));
+    if (Math.abs(targetOffset - windowOffset) >= 18 || (targetOffset === maxOffset && windowOffset !== maxOffset) || (targetOffset === 0 && windowOffset !== 0)) {
       fetchWindow(targetOffset);
     }
   }
+
+  function onScroll() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      updateWindowFromScroll();
+    });
+  }
+
+  $effect(() => {
+    const outer = scrollParentEl;
+    if (!outer) return;
+    outer.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      outer.removeEventListener("scroll", onScroll);
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    };
+  });
 
   function toggleSort(col: SortField) {
     if (sortBy === col) {
@@ -229,7 +259,7 @@
               onkeydown={(e) => {
                 if (e.key === "Enter") playFromRow(windowOffset + idx, t);
               }}
-              class="group flex md:grid md:grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_116px] items-center gap-3 px-4 md:px-3 rounded-md hover:bg-white/[0.08] transition-colors"
+              class="row-contain group flex md:grid md:grid-cols-[44px_minmax(220px,2fr)_minmax(140px,1.2fr)_116px] items-center gap-3 px-4 md:px-3 rounded-[8px] hover:bg-white/[0.06] active:scale-[0.988] transition-[background-color,transform] duration-100"
               style="height: {ROW_H}px;"
             >
               <!-- Desktop index / play -->

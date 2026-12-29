@@ -29,6 +29,8 @@
   let draftName = $state("");
   let mobileFilterOpen = $state(false);
   let scrolledPastHero = $state(false);
+  let heroProgress = $state(0);
+  let mobileScrollEl = $state<HTMLDivElement | null>(null);
 
   // Recommended Songs state (Spotify-style footer)
   let recBuffer = $state<Track[]>([]);
@@ -109,7 +111,9 @@
 
   function onMobileScroll(e: Event) {
     const el = e.currentTarget as HTMLElement;
-    scrolledPastHero = el.scrollTop > 180;
+    const y = el.scrollTop;
+    scrolledPastHero = y > 175;
+    heroProgress = Math.min(1, Math.max(0, y / 220));
   }
 
   async function playAll() {
@@ -208,10 +212,10 @@
 <div class="flex flex-col h-full min-h-0 relative md:overflow-hidden">
   <!-- Compact Collapsing Sticky Header (Mobile only, fades in after scrolling past hero) -->
   <div
-    class="flex md:hidden items-center justify-between px-4 z-30 absolute top-0 left-0 right-0 h-14 transition-opacity duration-200 {scrolledPastHero
+    class="glass-surface flex md:hidden items-center justify-between px-4 z-30 absolute top-0 left-0 right-0 h-14 border-b border-white/[0.08] transition-opacity duration-200 {scrolledPastHero
       ? 'opacity-100 pointer-events-auto shadow-lg'
       : 'opacity-0 pointer-events-none'}"
-    style="background: {accent};"
+    style="background: linear-gradient(180deg, {accent}cc, {accent}99);"
   >
     <button onclick={goBack} class="w-9 h-9 rounded-full bg-black/25 flex items-center justify-center text-white cursor-pointer shrink-0" aria-label="Back">
       <ArrowLeft class="w-5 h-5" />
@@ -228,19 +232,23 @@
 
   <!-- Scrollable area on mobile; fixed header + virtual scroll on desktop -->
   <div
+    bind:this={mobileScrollEl}
     onscroll={onMobileScroll}
     class="flex-1 min-h-0 overflow-y-auto md:overflow-hidden md:flex md:flex-col"
   >
     <!-- Mobile Hero Header (scrolls naturally inside unified container) -->
     <div
       class="flex md:hidden flex-col px-4 pt-3 pb-3 relative"
-      style="background: linear-gradient(180deg, {accent}aa 0%, #121212 100%);"
+      style="background: linear-gradient(180deg, {accent}bb 0%, #0b0b0d 100%);"
     >
       <div class="flex items-start justify-between">
-        <button onclick={goBack} class="w-9 h-9 rounded-full bg-black/35 flex items-center justify-center text-white cursor-pointer shrink-0" aria-label="Back">
+        <button onclick={goBack} class="w-9 h-9 rounded-full bg-black/35 flex items-center justify-center text-white cursor-pointer shrink-0 active:scale-95 transition-transform" aria-label="Back">
           <ArrowLeft class="w-5 h-5" />
         </button>
-        <div class="my-0.5">
+        <div
+          class="my-0.5 transition-transform duration-75"
+          style="transform: scale({1 - heroProgress * 0.14}); opacity: {1 - heroProgress * 0.65};"
+        >
           {#if fixedScope?.kind === "liked"}
             <div class="w-[184px] h-[184px] rounded-[6px] bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] shadow-2xl flex items-center justify-center">
               <Heart class="w-20 h-20 text-white fill-white drop-shadow-lg" />
@@ -412,7 +420,7 @@
 
     <!-- Track List -->
     <div class="md:flex-1 md:min-h-0 md:flex md:flex-col">
-      <VirtualTrackList {scope} {contextUri} {refreshKey} {mobileFilterOpen} />
+      <VirtualTrackList {scope} {contextUri} {refreshKey} {mobileFilterOpen} scrollParentEl={mobileScrollEl} />
     </div>
 
     <!-- 1:1 Spotify Recommended Songs Footer (for playlists) -->

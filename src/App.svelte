@@ -187,12 +187,12 @@
     <M.default />
   {/await}
 {:else}
-<div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden" style="padding-top: max(env(safe-area-inset-top), var(--safe-top, 0px));">
+<div class="h-screen w-screen bg-[#050507] text-white flex flex-col overflow-hidden" style="padding-top: max(env(safe-area-inset-top), var(--safe-top, 0px));">
   <!-- Main Three-Pane Workspace -->
   <div class="flex-1 min-h-0 flex gap-0 md:gap-2 p-0 md:p-2 md:pb-0">
     <Sidebar />
 
-    <main class="flex-1 min-w-0 min-h-0 bg-[#121212] rounded-none md:rounded-lg flex flex-col overflow-hidden">
+    <main class="flex-1 min-w-0 min-h-0 bg-[#0b0b0d] rounded-none md:rounded-xl md:border md:border-white/[0.06] flex flex-col overflow-hidden">
       <TopBar />
       <div class="flex-1 min-h-0 overflow-hidden">
         {#if route.view === "home"}
@@ -272,14 +272,14 @@
 
   <!-- Floating Mini-Player + Bottom Nav with translucent Spotify fade (< 768px) -->
   <div
-    class="flex md:hidden flex-col fixed left-0 right-0 bottom-0 z-30 pt-5 pointer-events-none"
-    style="background: linear-gradient(to top, #000000 58%, rgba(0,0,0,0.88) 78%, transparent);"
+    class="flex md:hidden flex-col fixed left-0 right-0 bottom-0 z-30 pt-6 pointer-events-none"
+    style="background: linear-gradient(to top, rgba(5,5,7,0.96) 52%, rgba(5,5,7,0.78) 76%, transparent);"
   >
     <div class="pointer-events-auto">
       <MobilePlayerBar onexpand={() => (mobilePlayerOpen = true)} />
     </div>
     <nav
-      class="pointer-events-auto flex items-center justify-around px-2 pt-1.5"
+      class="glass-surface pointer-events-auto flex items-center justify-around px-2 pt-1.5 border-t border-white/[0.05] bg-[#050507]/70"
       style="padding-bottom: max(0.375rem, env(safe-area-inset-bottom), var(--safe-bottom, 0px));"
       aria-label="Mobile Navigation"
     >

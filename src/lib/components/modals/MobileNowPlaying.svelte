@@ -27,6 +27,8 @@
   let selectedSleep = $state<string>("off");
   let artSwipeX = 0;
   let collapseStartY = 0;
+  let artDragX = $state(0);
+  let sheetDragY = $state(0);
 
   function haptic(kind = "light") {
     try { (window as any).SpomoriAndroid?.haptic?.(kind); } catch {}
@@ -116,16 +118,20 @@
 
 {#if open && track}
   <div
-    class="fixed inset-0 z-50 flex flex-col text-white"
-    style="background-color: #121212; background-image: linear-gradient(180deg, {accent} 0%, #121212 72%);"
+    class="sheet-enter fixed inset-0 z-50 flex flex-col text-white overflow-hidden {sheetDragY > 0 ? 'rounded-t-[24px]' : ''} transition-[transform,border-radius] {sheetDragY > 0 ? 'duration-0' : 'duration-200'}"
+    style="background-color: #0b0b0d; background-image: linear-gradient(180deg, {accent}cc 0%, #0b0b0d 76%); transform: translate3d(0, {sheetDragY}px, 0);"
     role="dialog"
     tabindex="-1"
     aria-label="Now Playing"
   >
+    <!-- Ambient drifting palette orbs (GPU transform only) -->
+    <div class="ambient-orb pointer-events-none absolute -top-24 -left-16 w-80 h-80 rounded-full opacity-40 blur-3xl" style="background: {accent};"></div>
+    <div class="ambient-orb pointer-events-none absolute top-1/3 -right-20 w-72 h-72 rounded-full opacity-25 blur-3xl" style="background: {accent}; animation-delay: -6s;"></div>
+
     <!-- Pinned non-scrolling safe-area top scrim so scrolling never hits the status clock -->
-    <div class="shrink-0" style="height: max(env(safe-area-inset-top), var(--safe-top, 0px), 16px);"></div>
+    <div class="shrink-0 relative z-10" style="height: max(env(safe-area-inset-top), var(--safe-top, 0px), 16px);"></div>
     <div
-      class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-6"
+      class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-6 relative z-10"
     >
     <div class="h-12 px-4 flex items-center justify-between">
       <button onclick={onclose} class="w-10 h-10 -ml-2 flex items-center justify-center text-white/90 cursor-pointer" aria-label="Collapse">
@@ -147,10 +153,25 @@
       ontouchstart={(e) => {
         artSwipeX = e.touches[0]?.clientX ?? 0;
         collapseStartY = e.touches[0]?.clientY ?? 0;
+        artDragX = 0;
+        sheetDragY = 0;
+      }}
+      ontouchmove={(e) => {
+        const dx = (e.touches[0]?.clientX ?? 0) - artSwipeX;
+        const dy = (e.touches[0]?.clientY ?? 0) - collapseStartY;
+        if (dy > 12 && dy > Math.abs(dx) * 1.2) {
+          sheetDragY = Math.min(260, dy);
+          artDragX = 0;
+        } else if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+          artDragX = Math.max(-90, Math.min(90, dx * 0.65));
+          sheetDragY = 0;
+        }
       }}
       ontouchend={(e) => {
         const dx = (e.changedTouches[0]?.clientX ?? 0) - artSwipeX;
         const dy = (e.changedTouches[0]?.clientY ?? 0) - collapseStartY;
+        sheetDragY = 0;
+        artDragX = 0;
         if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.4) {
           haptic("light");
           onclose();
@@ -160,7 +181,12 @@
         }
       }}
     >
-      <CachedImage src={track.artworkUrl} alt={track.title} rounded="rounded-[8px]" className="w-full max-w-[360px] mx-auto aspect-square shadow-2xl" />
+      <div
+        class="transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+        style="transform: translate3d({artDragX}px, 0, 0) scale({isPlaying ? 1 : 0.91});"
+      >
+        <CachedImage src={track.artworkUrl} alt={track.title} rounded="rounded-[14px]" className="w-full max-w-[360px] mx-auto aspect-square shadow-[0_24px_60px_rgba(0,0,0,0.65)]" />
+      </div>
     </div>
 
     <div class="px-6 flex items-center justify-between gap-3">
@@ -245,7 +271,7 @@
       </div>
     {/if}
 
-    <div class="mx-4 mt-6 rounded-2xl p-4 border border-white/10" style="background-color: {accent};">
+    <div class="glass-surface mx-4 mt-6 rounded-[18px] p-4 border border-white/10 shadow-xl" style="background-color: rgba(255,255,255,0.06); background-image: linear-gradient(145deg, {accent}88, rgba(20,20,24,0.45));">
       <div class="flex items-center justify-between mb-3">
         <span class="text-[15px] font-bold text-white">Lyrics</span>
         <button onclick={() => { onclose(); onopenCinema(); }} class="w-8 h-8 rounded-full bg-black/30 flex items-center justify-center cursor-pointer" aria-label="Expand lyrics">

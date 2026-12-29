@@ -150,9 +150,11 @@ class MediaPlaybackService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
         }
+        artExecutor.shutdownNow()
+        commandSink = null
+        mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
-        artExecutor.shutdownNow()
         super.onDestroy()
     }
 

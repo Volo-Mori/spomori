@@ -74,7 +74,7 @@
 
   <!-- Desktop header -->
   <div class="hidden md:flex items-center justify-between mb-4">
-    <h1 class="text-3xl font-extrabold text-white tracking-tight">{greeting}</h1>
+    <h1 class="text-3xl font-extrabold text-white tracking-[-0.03em]">{greeting}</h1>
     <button onclick={load} class="p-2 rounded-full text-[#a7a7a7] hover:text-white hover:bg-white/10 cursor-pointer" title="Refresh Home">
       <RefreshCw class="w-4 h-4 {loading ? 'animate-spin' : ''}" />
     </button>
@@ -112,7 +112,7 @@
   <div class="grid grid-cols-2 gap-2 px-4 mb-6 md:hidden">
     <button
       onclick={() => navigate({ view: "liked" })}
-      class="h-[54px] rounded-[4px] bg-[#282828]/90 flex items-center gap-2.5 pr-2 overflow-hidden text-left active:scale-[0.98] transition-transform cursor-pointer"
+      class="h-[54px] rounded-[8px] bg-white/[0.055] border border-white/[0.07] flex items-center gap-2.5 pr-2 overflow-hidden text-left active:scale-[0.97] transition-transform duration-100 cursor-pointer"
     >
       <div class="w-[54px] h-[54px] bg-gradient-to-br from-[#450af5] via-[#6d5dfc] to-[#c4efd9] flex items-center justify-center shrink-0">
         <Heart class="w-5 h-5 text-white fill-white" />
@@ -124,7 +124,7 @@
       {#each quickPlaylists as pl (pl.uri)}
         <button
           onclick={() => navigate({ view: "playlist", uri: pl.uri })}
-          class="h-[54px] rounded-[4px] bg-[#282828]/90 flex items-center gap-2.5 pr-2 overflow-hidden text-left active:scale-[0.98] transition-transform cursor-pointer"
+          class="h-[54px] rounded-[8px] bg-white/[0.055] border border-white/[0.07] flex items-center gap-2.5 pr-2 overflow-hidden text-left active:scale-[0.97] transition-transform duration-100 cursor-pointer"
         >
           <CachedImage src={pl.artworkUrl} alt={pl.name} rounded="rounded-none" className="w-[54px] h-[54px] shrink-0" />
           <span class="text-[13px] font-bold text-white leading-tight line-clamp-2">{pl.name}</span>

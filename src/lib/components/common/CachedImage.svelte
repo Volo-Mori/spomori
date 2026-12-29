@@ -14,23 +14,26 @@
   } = $props();
 
   let failed = $state(false);
+  let loaded = $state(false);
   $effect(() => {
     src;
     failed = false;
+    loaded = false;
   });
 </script>
 
-<div class="relative overflow-hidden bg-[#222222] shrink-0 flex items-center justify-center {rounded} {className}">
+<div class="relative overflow-hidden bg-white/[0.06] shrink-0 flex items-center justify-center {rounded} {className}">
   {#if src && !failed}
     <img
       {src}
       {alt}
       loading="lazy"
       decoding="async"
-      class="w-full h-full object-cover"
+      class="w-full h-full object-cover transition-opacity duration-200 {loaded ? 'opacity-100' : 'opacity-0'}"
+      onload={() => (loaded = true)}
       onerror={() => (failed = true)}
     />
   {:else}
-    <Music class="w-1/3 h-1/3 text-[#6a6a6a]" />
+    <Music class="w-1/3 h-1/3 text-white/35" />
   {/if}
 </div>

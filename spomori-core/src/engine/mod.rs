@@ -10,7 +10,7 @@ use reqwest::Client;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
-use crate::audio::decoder::{run_decode_loop, DecodeParams};
+use crate::audio::decoder::{run_decode_loop, run_decode_loop_with_seek, DecodeParams, SeekControl};
 use crate::audio::eq::compute_band_coeffs;
 use crate::audio::http_source::{prewarm_first_bytes, HttpRangeMediaSource};
 use crate::audio::mixer::RtDspCmd;
@@ -29,6 +29,8 @@ use crate::ports::{AudioResolver, MediaControlsPort};
 use crate::ytm::YtmAudioResolver;
 
 use queue::PlayQueue;
+
+type ActiveSeekSlot = Arc<Mutex<Option<(String, Arc<SeekControl>)>>>;
 
 pub struct PlaybackEngine {
     db: Database,
@@ -51,6 +53,7 @@ pub struct PlaybackEngine {
     active_skip_segments: Arc<Mutex<Vec<SkipSegment>>>,
     ban_skip_depth: Arc<AtomicU64>,
     playback_gen: Arc<AtomicU64>,
+    active_seek_ctrl: ActiveSeekSlot,
 }
 
 struct EngineState {
@@ -162,6 +165,7 @@ impl PlaybackEngine {
             active_skip_segments: Arc::new(Mutex::new(Vec::new())),
             ban_skip_depth: Arc::new(AtomicU64::new(0)),
             playback_gen: Arc::new(AtomicU64::new(0)),
+            active_seek_ctrl: Arc::new(Mutex::new(None)),
         });
 
         engine.spawn_ticker();
@@ -383,15 +387,65 @@ impl PlaybackEngine {
                 }
             }
             PlayerCommand::Seek { position_ms } => {
-                let cur_uri = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .queue
-                    .current()
-                    .map(|e| e.track_uri.clone());
+                let (cur_uri, dur_ms) = {
+                    let st = self.state.lock().unwrap();
+                    (
+                        st.queue.current().map(|e| e.track_uri.clone()),
+                        st.snapshot.duration_ms,
+                    )
+                };
                 if let Some(u) = cur_uri {
-                    self.start_track_by_uri(u, position_ms);
+                    let target = if dur_ms > 0 {
+                        position_ms.min(dur_ms)
+                    } else {
+                        position_ms
+                    };
+                    self.cancel_standby();
+                    let live_ctrl = self
+                        .active_seek_ctrl
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .filter(|(uri, ctrl)| uri == &u && ctrl.is_alive())
+                        .map(|(_, ctrl)| ctrl.clone());
+
+                    if let Some(ctrl) = live_ctrl {
+                        let epoch = self.playback_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+                            sink.send_cmd(RtDspCmd::FlushActiveDeck);
+                            sink.telemetry.active_played_frames.store(0, Ordering::Release);
+                            let deck = sink.telemetry.active_deck.load(Ordering::Acquire);
+                            if deck == 0 {
+                                sink.telemetry.deck_a_eof.store(false, Ordering::Release);
+                                sink.telemetry.deck_a_finished.store(false, Ordering::Release);
+                            } else {
+                                sink.telemetry.deck_b_eof.store(false, Ordering::Release);
+                                sink.telemetry.deck_b_finished.store(false, Ordering::Release);
+                            }
+                        }
+                        let (is_playing, decoded_ms) = {
+                            let mut st = self.state.lock().unwrap();
+                            st.snapshot.position_ms = target;
+                            st.snapshot.playback_gen = epoch;
+                            st.position_offset_ms = target;
+                            st.active_last_tick_pos_ms = Some(target);
+                            let playing = st.snapshot.status == PlaybackStatus::Playing;
+                            let buf_ms = st.snapshot.buffered_ms;
+                            (playing, buf_ms)
+                        };
+                        ctrl.request(target);
+                        self.emit_state();
+                        let _ = self.events.send(PlayerEvent::Tick {
+                            position_ms: target,
+                            duration_ms: dur_ms,
+                            buffered_ms: decoded_ms,
+                            is_playing,
+                            playback_gen: epoch,
+                            track_uri: u,
+                        });
+                    } else {
+                        self.start_track_by_uri(u, target);
+                    }
                 }
             }
             PlayerCommand::SetVolume { volume } => {
@@ -702,6 +756,7 @@ impl PlaybackEngine {
         if let Some(flag) = self.decode_cancel.lock().unwrap().take() {
             flag.store(true, Ordering::Release);
         }
+        *self.active_seek_ctrl.lock().unwrap() = None;
         self.cancel_standby();
     }
 
@@ -885,6 +940,8 @@ impl PlaybackEngine {
         self.cancel_current_decode();
         let cancel = Arc::new(AtomicBool::new(false));
         *self.decode_cancel.lock().unwrap() = Some(cancel.clone());
+        let seek_ctrl = Arc::new(SeekControl::new());
+        *self.active_seek_ctrl.lock().unwrap() = Some((track_uri.clone(), seek_ctrl.clone()));
 
         let track_opt = self
             .db
@@ -1104,6 +1161,7 @@ impl PlaybackEngine {
             });
 
             let track_uri_clone = track.uri.clone();
+            let seek_uri = track.uri.clone();
             let ttfa_uri = track.uri.clone();
             let track_rg = track.replaygain_db;
             let cache_clone = engine.cache.clone();
@@ -1112,6 +1170,12 @@ impl PlaybackEngine {
             let rt_clone = engine.rt.clone();
             let rt_ttfa = engine.rt.clone();
             let eng_err = engine.clone();
+            let eng_seek = engine.clone();
+            let sink_seek = sink_ret.clone();
+            let seek_ctrl_dec = seek_ctrl.clone();
+            let seek_ctrl_cb = seek_ctrl.clone();
+            let cancel_seek = cancel_dec.clone();
+            let dur_seek = dur_out.clone();
             let dec_frames_ttfa = dec_frames.clone();
             let cancel_ttfa = cancel_dec.clone();
 
@@ -1185,7 +1249,7 @@ impl PlaybackEngine {
                         0.0
                     };
                     let t_chunk_start = Instant::now();
-                    match HttpRangeMediaSource::open_remote(
+                    match HttpRangeMediaSource::open_remote_with_opts(
                         track_uri_clone,
                         resolved,
                         prefer_opus,
@@ -1196,6 +1260,8 @@ impl PlaybackEngine {
                         http_clone,
                         rt_clone,
                         cancel_dec.clone(),
+                        start_ms > 0,
+                        Some(seek_ctrl_dec.abort_flag()),
                     ) {
                         Ok((src, _buf)) => {
                             t_first_chunk_ms = t_chunk_start.elapsed().as_millis() as u64;
@@ -1216,7 +1282,7 @@ impl PlaybackEngine {
                 };
 
                 let t_pre_probe = Instant::now();
-                let res = run_decode_loop(
+                let res = run_decode_loop_with_seek(
                     media_source,
                     DecodeParams {
                         hint_ext,
@@ -1227,6 +1293,7 @@ impl PlaybackEngine {
                     },
                     &mut pcm_tx,
                     cancel_dec.clone(),
+                    Some(seek_ctrl_dec),
                     dec_frames,
                     dur_out,
                     move |label| {
@@ -1264,6 +1331,81 @@ impl PlaybackEngine {
                         st.snapshot.audio_codec = Some(label);
                         drop(st);
                         eng_codec.emit_state();
+                    },
+                    move |target_ms, is_initial, seek_res| {
+                        if cancel_seek.load(Ordering::Acquire) || seek_ctrl_cb.is_pending() {
+                            return;
+                        }
+                        match seek_res {
+                            Ok(actual_ms) => {
+                                sink_seek.send_cmd(RtDspCmd::FlushActiveDeck);
+                                sink_seek.telemetry.active_played_frames.store(0, Ordering::Release);
+                                if active_deck_idx == 0 {
+                                    sink_seek.telemetry.deck_a_eof.store(false, Ordering::Release);
+                                    sink_seek.telemetry.deck_a_finished.store(false, Ordering::Release);
+                                } else {
+                                    sink_seek.telemetry.deck_b_eof.store(false, Ordering::Release);
+                                    sink_seek.telemetry.deck_b_finished.store(false, Ordering::Release);
+                                }
+                                let epoch = eng_seek.playback_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                let dur = dur_seek.load(Ordering::Relaxed);
+                                let is_playing = {
+                                    let mut st = eng_seek.state.lock().unwrap();
+                                    st.position_offset_ms = actual_ms;
+                                    st.snapshot.position_ms = actual_ms;
+                                    st.snapshot.playback_gen = epoch;
+                                    st.active_last_tick_pos_ms = Some(actual_ms);
+                                    st.snapshot.status == PlaybackStatus::Playing
+                                };
+                                eng_seek.emit_state();
+                                let _ = eng_seek.events.send(PlayerEvent::Tick {
+                                    position_ms: actual_ms,
+                                    duration_ms: dur,
+                                    buffered_ms: actual_ms,
+                                    is_playing,
+                                    playback_gen: epoch,
+                                    track_uri: seek_uri.clone(),
+                                });
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    target: "spomori::seek",
+                                    track_uri = %seek_uri,
+                                    target_ms,
+                                    is_initial,
+                                    error = %e,
+                                    "seek failed"
+                                );
+                                if is_initial {
+                                    let epoch = eng_seek.playback_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                    let dur = dur_seek.load(Ordering::Relaxed);
+                                    let is_playing = {
+                                        let mut st = eng_seek.state.lock().unwrap();
+                                        st.position_offset_ms = 0;
+                                        st.snapshot.position_ms = 0;
+                                        st.snapshot.playback_gen = epoch;
+                                        st.active_last_tick_pos_ms = Some(0);
+                                        st.snapshot.status == PlaybackStatus::Playing
+                                    };
+                                    eng_seek.emit_state();
+                                    let _ = eng_seek.events.send(PlayerEvent::Tick {
+                                        position_ms: 0,
+                                        duration_ms: dur,
+                                        buffered_ms: 0,
+                                        is_playing,
+                                        playback_gen: epoch,
+                                        track_uri: seek_uri.clone(),
+                                    });
+                                } else {
+                                    cancel_seek.store(true, Ordering::Release);
+                                    let eng_fb = eng_seek.clone();
+                                    let uri_fb = seek_uri.clone();
+                                    eng_seek.rt.spawn(async move {
+                                        eng_fb.start_track_by_uri(uri_fb, target_ms);
+                                    });
+                                }
+                            }
+                        }
                     },
                 );
                 if let Err(err) = res {
@@ -1352,6 +1494,15 @@ impl PlaybackEngine {
                 if status != PlaybackStatus::Playing || cur_uri.is_empty() {
                     continue;
                 }
+                let seek_in_flight = engine
+                    .active_seek_ctrl
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(u, c)| u == &cur_uri && c.is_pending());
+                if seek_in_flight {
+                    continue;
+                }
                 let Some(sink) = sink_opt else {
                     continue;
                 };
@@ -1364,6 +1515,9 @@ impl PlaybackEngine {
 
                 let (loop_hit_a, sleep_action, periodic_flush) = {
                     let mut st = engine.state.lock().unwrap();
+                    if st.snapshot.playback_gen != cur_gen {
+                        continue;
+                    }
                     st.snapshot.position_ms = pos_ms;
                     if dur_ms > 0 {
                         st.snapshot.duration_ms = dur_ms;

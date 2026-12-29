@@ -151,6 +151,9 @@ pub struct HttpRangeMediaSource {
     cursor: u64,
     buffered_bytes: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    http_abort: Option<Arc<AtomicBool>>,
+    seek_epoch: Arc<AtomicU64>,
+    last_ahead_start: Option<usize>,
     used_prewarm: bool,
 }
 
@@ -289,6 +292,37 @@ impl HttpRangeMediaSource {
         rt: Handle,
         cancel: Arc<AtomicBool>,
     ) -> Result<(Self, Arc<AtomicU64>), std::io::Error> {
+        Self::open_remote_with_opts(
+            track_uri,
+            initial,
+            prefer_opus,
+            budget_bytes,
+            pin_on_complete,
+            cache,
+            resolver,
+            http,
+            rt,
+            cancel,
+            false,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_remote_with_opts(
+        track_uri: String,
+        initial: ResolvedStream,
+        prefer_opus: bool,
+        budget_bytes: u64,
+        pin_on_complete: bool,
+        cache: UnifiedCacheManager,
+        resolver: Arc<YtmAudioResolver>,
+        http: Client,
+        rt: Handle,
+        cancel: Arc<AtomicBool>,
+        skip_initial_read_ahead: bool,
+        http_abort: Option<Arc<AtomicBool>>,
+    ) -> Result<(Self, Arc<AtomicU64>), std::io::Error> {
         let ext = if initial.mime_type.contains("webm") || initial.mime_type.contains("opus") {
             "webm"
         } else {
@@ -363,14 +397,20 @@ impl HttpRangeMediaSource {
             cursor: 0,
             buffered_bytes: buffered_bytes.clone(),
             cancel,
+            http_abort,
+            seek_epoch: Arc::new(AtomicU64::new(0)),
+            last_ahead_start: None,
             used_prewarm,
         };
 
         // Pre-fetch chunk 0 immediately (zero HEAD round-trip — uses initial.content_length directly)
         // so Symphonia probe() succeeds with zero stall.
         let _ = src.ensure_chunk(0)?;
-        // Pipeline chunks 1 & 2 asynchronously right behind chunk 0 so Symphonia never stalls on RTT.
-        src.spawn_read_ahead(1, 2);
+        // Pipeline chunks 1 & 2 asynchronously when starting from offset 0 so Symphonia never stalls on RTT.
+        // Skip when opening directly for a non-zero seek so initial chunks never compete with the target seek range.
+        if !skip_initial_read_ahead {
+            src.spawn_read_ahead(1, 2);
+        }
         Ok((src, buffered_bytes))
     }
 
@@ -427,6 +467,8 @@ impl HttpRangeMediaSource {
         };
         let range_hdr = bounded_range_header(start, batch_bytes, total_len);
         let media_ua = crate::ytm::innertube_fast::user_agent_for_backend(&backend);
+        let my_epoch = self.seek_epoch.load(Ordering::Acquire);
+        let seek_epoch = self.seek_epoch.clone();
         let http = self.http.clone();
         let state = self.state.clone();
         let buffered_bytes = self.buffered_bytes.clone();
@@ -440,10 +482,11 @@ impl HttpRangeMediaSource {
         let pin_on_complete = self.pin_on_complete;
 
         self.rt.spawn(async move {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) || seek_epoch.load(Ordering::Acquire) != my_epoch {
                 return;
             }
             let cancel_poll = cancel.clone();
+            let epoch_poll = seek_epoch.clone();
             let fetched = tokio::select! {
                 r = async move {
                     let mut req = http.get(&url).timeout(Duration::from_secs(8));
@@ -458,7 +501,9 @@ impl HttpRangeMediaSource {
                     resp.bytes().await.ok()
                 } => r,
                 _ = async move {
-                    while !cancel_poll.load(Ordering::Acquire) {
+                    while !cancel_poll.load(Ordering::Acquire)
+                        && epoch_poll.load(Ordering::Acquire) == my_epoch
+                    {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 } => None,
@@ -466,7 +511,10 @@ impl HttpRangeMediaSource {
             let Some(bytes) = fetched else {
                 return;
             };
-            if bytes.is_empty() || cancel.load(Ordering::Acquire) {
+            if bytes.is_empty()
+                || cancel.load(Ordering::Acquire)
+                || seek_epoch.load(Ordering::Acquire) != my_epoch
+            {
                 return;
             }
             if expected_len > 0 && (bytes.len() as u64) < expected_len {
@@ -477,6 +525,7 @@ impl HttpRangeMediaSource {
             let promote_info = {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                 if cancel.load(Ordering::Acquire)
+                    || seek_epoch.load(Ordering::Acquire) != my_epoch
                     || st.promoted
                     || st.full_response_eof
                     || st.file.is_none()
@@ -598,6 +647,9 @@ impl HttpRangeMediaSource {
             if self.cancel.load(Ordering::Acquire) {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
             }
+            if self.http_abort.as_ref().is_some_and(|f| f.load(Ordering::Acquire)) {
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "seek_interrupt"));
+            }
             let http = self.http.clone();
             let req_url = if used_query_range {
                 append_range_query(&current_url, start, end)
@@ -608,6 +660,7 @@ impl HttpRangeMediaSource {
             let range_hdr = bounded_range_header(start, batch_bytes, total_len);
             let media_ua = crate::ytm::innertube_fast::user_agent_for_backend(&current_backend);
             let cancel_poll = self.cancel.clone();
+            let abort_poll = self.http_abort.clone();
 
             let fetch_res = self.rt.block_on(async move {
                 let fut = async move {
@@ -637,7 +690,9 @@ impl HttpRangeMediaSource {
                 tokio::select! {
                     r = fut => Some(r),
                     _ = async move {
-                        while !cancel_poll.load(Ordering::Acquire) {
+                        while !cancel_poll.load(Ordering::Acquire)
+                            && !abort_poll.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+                        {
                             tokio::time::sleep(Duration::from_millis(50)).await;
                         }
                     } => None,
@@ -645,7 +700,12 @@ impl HttpRangeMediaSource {
             });
 
             let Some(fetch_res) = fetch_res else {
-                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+                let reason = if self.cancel.load(Ordering::Acquire) {
+                    "cancelled"
+                } else {
+                    "seek_interrupt"
+                };
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             };
 
             match fetch_res {
@@ -908,17 +968,33 @@ impl Read for HttpRangeMediaSource {
         }
 
         // Continuously keep the next steady batch pipelined ahead of Symphonia's read cursor
-        // so chunk boundaries (incl. ~1 MiB / ~60s) never block the decode thread on HTTP RTT.
-        let next_ahead = (chunk_idx / STEADY_CHUNKS + 1) * STEADY_CHUNKS;
-        if chunk_idx.is_multiple_of(STEADY_CHUNKS) && (total == 0 || (next_ahead as u64 * CHUNK_SIZE) < total) {
-            let need_ahead = {
+        // so chunk boundaries (incl. ~1 MiB / ~60s) and post-seek jumps never stall on HTTP RTT.
+        let base_ahead = (chunk_idx / STEADY_CHUNKS + 1) * STEADY_CHUNKS;
+        if chunk_idx.is_multiple_of(STEADY_CHUNKS) || self.last_ahead_start.is_none() {
+            let candidate_opt = {
                 let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                !st.promoted
-                    && !st.full_response_eof
-                    && (next_ahead >= st.chunks_done.len() || !st.chunks_done[next_ahead])
+                if st.promoted || st.full_response_eof {
+                    None
+                } else {
+                    let cand = if base_ahead < st.chunks_done.len() && st.chunks_done[base_ahead] {
+                        base_ahead + STEADY_CHUNKS
+                    } else {
+                        base_ahead
+                    };
+                    let in_bounds = total == 0 || (cand as u64 * CHUNK_SIZE) < total;
+                    let not_done = cand >= st.chunks_done.len() || !st.chunks_done[cand];
+                    if in_bounds && not_done {
+                        Some(cand)
+                    } else {
+                        None
+                    }
+                }
             };
-            if need_ahead {
-                self.spawn_read_ahead(next_ahead, STEADY_CHUNKS);
+            if let Some(cand) = candidate_opt
+                && self.last_ahead_start != Some(cand)
+            {
+                self.last_ahead_start = Some(cand);
+                self.spawn_read_ahead(cand, STEADY_CHUNKS);
             }
         }
 
@@ -1007,6 +1083,13 @@ impl Seek for HttpRangeMediaSource {
         } else {
             new_pos as u64
         };
+        let old_chunk = (self.cursor / CHUNK_SIZE) as usize;
+        let new_chunk = (clamped / CHUNK_SIZE) as usize;
+        if new_chunk.abs_diff(old_chunk) > 2 {
+            // Cancel obsolete in-flight read-ahead tasks from the pre-seek window.
+            self.seek_epoch.fetch_add(1, Ordering::AcqRel);
+            self.last_ahead_start = None;
+        }
         self.cursor = clamped;
         Ok(self.cursor)
     }
@@ -1014,7 +1097,7 @@ impl Seek for HttpRangeMediaSource {
 
 impl MediaSource for HttpRangeMediaSource {
     fn is_seekable(&self) -> bool {
-        true
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).content_length > 0
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -1604,5 +1687,92 @@ mod tests {
         assert_eq!(out.len(), payload.len(), "no premature EOF or restart allowed");
         assert_eq!(sha256_bytes(&out), expected_sha, "byte continuity must match SHA-256");
         assert!(recorded.lock().unwrap().len() >= 9, "expected multi-chunk requests across > 2 MiB");
+    }
+
+    #[test]
+    fn mock_server_sparse_random_access_seek_skips_intermediate_chunks() {
+        // 3 MiB payload (48 chunks of 64 KiB)
+        let payload = Arc::new(deterministic_payload(3 * 1024 * 1024));
+        let total = payload.len() as u64;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let p_srv = payload.clone();
+        let (url, recorded) = rt.block_on(spawn_mock_range_server(move |req, _| {
+            let Some(rng) = req.range.as_deref() else {
+                return (400, None, Vec::new());
+            };
+            let Some((s, e)) = parse_range_bounds(rng) else {
+                return (400, None, Vec::new());
+            };
+            if s >= total {
+                return (416, Some(format!("bytes */{total}")), Vec::new());
+            }
+            let e = e.min(total - 1);
+            (
+                206,
+                Some(format!("bytes {s}-{e}/{total}")),
+                p_srv[s as usize..=e as usize].to_vec(),
+            )
+        }));
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let cache = UnifiedCacheManager::new(db, dir.path().join("cache")).unwrap();
+        let resolver = Arc::new(YtmAudioResolver::new(dir.path().join("rp"), None));
+        let http = Client::builder().no_proxy().build().unwrap();
+        let initial = ResolvedStream {
+            video_id: "sparsevid".into(),
+            url,
+            mime_type: "audio/webm".into(),
+            content_length: Some(total),
+            bitrate_kbps: 128,
+            itag: Some(251),
+            loudness_db: None,
+            expires_at_unix_ms: i64::MAX,
+            source_backend: "VISIONOS",
+        };
+        let (mut src, _buf) = HttpRangeMediaSource::open_remote_with_opts(
+            "spotify:track:sparse".into(),
+            initial,
+            true,
+            100 * 1024 * 1024,
+            false,
+            cache,
+            resolver,
+            http,
+            rt.handle().clone(),
+            Arc::new(AtomicBool::new(false)),
+            true,
+            None,
+        )
+        .unwrap();
+
+        assert!(src.is_seekable());
+        assert_eq!(src.byte_len(), Some(total));
+
+        // Jump straight to byte 1_800_000 (chunk 27)
+        let pos = src.seek(SeekFrom::Start(1_800_000)).unwrap();
+        assert_eq!(pos, 1_800_000);
+        let mut mid = vec![0u8; 4096];
+        src.read_exact(&mut mid).unwrap();
+        assert_eq!(&mid[..], &payload[1_800_000..1_804_096]);
+
+        // Jump to SeekFrom::End(-65536) (last 64 KiB chunk)
+        let tail_pos = src.seek(SeekFrom::End(-65_536)).unwrap();
+        assert_eq!(tail_pos, total - 65_536);
+        let mut tail = vec![0u8; 65_536];
+        src.read_exact(&mut tail).unwrap();
+        assert_eq!(&tail[..], &payload[(total - 65_536) as usize..]);
+
+        // Assert intermediate chunks 2..=6 (and in fact 1..=26) were NEVER requested!
+        let reqs = recorded.lock().unwrap();
+        for r in reqs.iter() {
+            let (s, e) = parse_range_bounds(r.range.as_deref().unwrap()).unwrap();
+            let overlaps_intermediate = CHUNK_SIZE <= e && 27 * CHUNK_SIZE > s;
+            assert!(
+                !overlaps_intermediate,
+                "sparse seek illegally fetched intermediate range bytes={s}-{e}"
+            );
+        }
     }
 }

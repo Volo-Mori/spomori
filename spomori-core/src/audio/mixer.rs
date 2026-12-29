@@ -241,6 +241,7 @@ impl DualDeckMixer {
                     self.speed_phase = 0.0;
                     self.in_have_curr = false;
                     self.in_speed_phase = 0.0;
+                    self.ramp_gain = 0.0;
                     self.pitch.clear();
                     self.reverb.clear();
                 }

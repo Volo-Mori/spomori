@@ -115,6 +115,8 @@ export async function sendCmd(cmd: PlayerCommand) {
   // Optimistically clear stale position on track switch so previous track's timestamp/lyrics never flash
   if (cmd.type === "next" || cmd.type === "previous" || cmd.type === "playTrack" || cmd.type === "playContext") {
     player.snapshot.positionMs = 0;
+  } else if (cmd.type === "seek") {
+    player.snapshot.positionMs = cmd.positionMs;
   }
   try {
     await api.dispatch(cmd);

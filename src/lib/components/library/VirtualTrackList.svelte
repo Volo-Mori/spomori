@@ -254,6 +254,9 @@
                 <CachedImage src={t.artworkUrl} alt={t.title} rounded="rounded-[4px]" className="w-12 h-12 md:w-10 md:h-10 shrink-0" />
                 <div class="min-w-0 flex-1">
                   <div class="text-[15px] md:text-sm font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
+                    {#if player.snapshot.currentTrack?.uri === t.uri}
+                      <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
+                    {/if}
                     <span class="truncate">{t.title}</span>
                     {#if t.explicit}
                       <span class="text-[9px] font-bold px-1 rounded bg-white/20 text-black leading-tight shrink-0">E</span>

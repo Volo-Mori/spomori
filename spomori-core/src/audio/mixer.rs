@@ -351,7 +351,8 @@ impl DualDeckMixer {
         } else {
             0.0
         };
-        let ramp_step = 1.0 / (self.sample_rate as f32 * 0.003).max(16.0);
+        // Silky 8 ms anti-pop / de-click ramp on Play, Pause, Seek & Manual Skip
+        let ramp_step = 1.0 / (self.sample_rate as f32 * 0.008).max(16.0);
 
         let frames = data.len() / channels.max(1);
         let mut played_delta: u64 = 0;
@@ -583,6 +584,32 @@ mod tests {
         assert_eq!(tel.active_deck.load(Ordering::Acquire), DeckId::B as u64);
         assert_eq!(tel.handoff_seq.load(Ordering::Acquire), 1);
         assert!(buf[18].abs() > 0.01 && buf[20].abs() > 0.01, "expected zero silent gap at frame 10");
+    }
+
+    #[test]
+    fn equal_power_crossfade_conserves_energy_and_stays_finite() {
+        for i in 0..=100 {
+            let t = i as f32 / 100.0;
+            let g_out = (t * std::f32::consts::FRAC_PI_2).cos();
+            let g_in = (t * std::f32::consts::FRAC_PI_2).sin();
+            let power = g_out * g_out + g_in * g_in;
+            assert!((power - 1.0).abs() < 1e-5, "energy dip at t={t}: power={power}");
+            assert!(g_out.is_finite() && g_in.is_finite());
+        }
+    }
+
+    #[test]
+    fn anti_pop_ramp_is_monotonic_and_bounded() {
+        let sample_rate = 48_000.0_f32;
+        let ramp_step = 1.0 / (sample_rate * 0.008).max(16.0);
+        let mut ramp = 0.0_f32;
+        let mut prev = -1.0_f32;
+        for _ in 0..512 {
+            ramp = (ramp + ramp_step).min(1.0);
+            assert!(ramp >= prev && ramp <= 1.0 && ramp.is_finite());
+            prev = ramp;
+        }
+        assert!((ramp - 1.0).abs() < 1e-5, "8ms ramp should finish cleanly within 512 samples");
     }
 
     #[test]

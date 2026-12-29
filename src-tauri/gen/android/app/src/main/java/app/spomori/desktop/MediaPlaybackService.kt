@@ -70,6 +70,7 @@ class MediaPlaybackService : Service() {
     private var curDurationMs = 0L
     private var curPositionMs = 0L
     private var curPlaying = false
+    private var pausedByTransientFocus = false
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -269,12 +270,28 @@ class MediaPlaybackService : Service() {
                 )
                 .setOnAudioFocusChangeListener { focus ->
                     when (focus) {
-                        AudioManager.AUDIOFOCUS_LOSS,
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        AudioManager.AUDIOFOCUS_LOSS -> {
+                            pausedByTransientFocus = false
                             commandSink?.invoke("pause", 0L)
                             curPlaying = false
                             updateLocks(false)
                             refreshMediaUi()
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                            pausedByTransientFocus = curPlaying
+                            commandSink?.invoke("pause", 0L)
+                            curPlaying = false
+                            updateLocks(false)
+                            refreshMediaUi()
+                        }
+                        AudioManager.AUDIOFOCUS_GAIN -> {
+                            if (pausedByTransientFocus) {
+                                pausedByTransientFocus = false
+                                commandSink?.invoke("play", 0L)
+                                curPlaying = true
+                                updateLocks(true)
+                                refreshMediaUi()
+                            }
                         }
                     }
                 }

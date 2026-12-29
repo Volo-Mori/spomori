@@ -25,7 +25,7 @@
   <div
     role="region"
     aria-label="Mini player"
-    class="flex md:hidden items-center gap-2.5 mx-2 mb-1.5 h-[56px] px-2.5 rounded-[8px] relative overflow-hidden shrink-0"
+    class="flex md:hidden items-center gap-2.5 mx-2 mb-1.5 h-[56px] px-2.5 rounded-[8px] relative overflow-hidden shrink-0 transition-[background-color,background-image] duration-300"
     style="background-color: #282828; background-image: linear-gradient(90deg, {bg}66, {bg}44);"
     ontouchstart={onTouchStart}
     ontouchend={onTouchEnd}
@@ -56,7 +56,7 @@
     </div>
 
     <div class="absolute bottom-0 left-2 right-2 h-[2px] bg-white/25 rounded-full overflow-hidden pointer-events-none">
-      <div class="h-full bg-white" style="width: {pct}%;"></div>
+      <div class="h-full {isPlaying ? 'bg-[#1db954]' : 'bg-white'} transition-[width] duration-200" style="width: {pct}%;"></div>
     </div>
   </div>
 {/if}

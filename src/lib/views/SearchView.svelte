@@ -48,16 +48,27 @@
     }
   });
 
+  let searchSeq = 0;
+
   async function runSearch(q: string) {
-    if (!q.trim()) { results = null; return; }
+    const trimmed = q.trim();
+    if (!trimmed) {
+      searchSeq += 1;
+      results = null;
+      return;
+    }
+    const seq = ++searchSeq;
     loading = true;
     try {
-      results = await api.searchCatalog(q.trim(), 20);
+      const next = await api.searchCatalog(trimmed, 20);
+      if (seq === searchSeq) results = next;
     } catch (e: any) {
-      results = null;
-      pushToast(e?.message ?? "Search failed", "warn");
+      if (seq === searchSeq) {
+        results = null;
+        pushToast(e?.message ?? "Search failed", "warn");
+      }
     } finally {
-      loading = false;
+      if (seq === searchSeq) loading = false;
     }
   }
 
@@ -93,7 +104,7 @@
     <div class="flex md:hidden items-center gap-2.5 mb-3">
       <button onclick={() => navigate({ view: "settings" })} class="w-8 h-8 rounded-full bg-[#1db954] text-black text-xs font-extrabold flex items-center justify-center shrink-0 overflow-hidden cursor-pointer" aria-label="Settings">
         {#if library.auth.avatarUrl}
-          <img src={library.auth.avatarUrl} alt="" class="w-full h-full object-cover" />
+          <img src={library.auth.avatarUrl} alt="" decoding="async" class="w-full h-full object-cover" />
         {:else if library.auth.userName?.trim()}
           {library.auth.userName.trim()[0].toUpperCase()}
         {:else}
@@ -207,7 +218,7 @@
         >
           <span class="relative z-10 block max-w-[62%] leading-tight">{genre.name}</span>
           {#if tileArt[i % Math.max(tileArt.length, 1)]}
-            <img src={tileArt[i % tileArt.length]} alt="" class="w-14 h-14 object-cover rounded-[4px] absolute -right-2 -bottom-2 rotate-[25deg] shadow-[0_4px_12px_rgba(0,0,0,0.45)]" />
+            <img src={tileArt[i % tileArt.length]} alt="" loading="lazy" decoding="async" class="w-14 h-14 object-cover rounded-[4px] absolute -right-2 -bottom-2 rotate-[25deg] shadow-[0_4px_12px_rgba(0,0,0,0.45)]" />
           {/if}
         </button>
       {/each}
@@ -223,7 +234,7 @@
         >
           <span class="relative z-10 block max-w-[62%] leading-tight">{genre.name}</span>
           {#if tileArt[(i + 2) % Math.max(tileArt.length, 1)]}
-            <img src={tileArt[(i + 2) % tileArt.length]} alt="" class="w-[68px] h-[68px] object-cover rounded-[4px] absolute -right-3 -bottom-2 rotate-[25deg] shadow-[0_4px_12px_rgba(0,0,0,0.45)]" />
+            <img src={tileArt[(i + 2) % tileArt.length]} alt="" loading="lazy" decoding="async" class="w-[68px] h-[68px] object-cover rounded-[4px] absolute -right-3 -bottom-2 rotate-[25deg] shadow-[0_4px_12px_rgba(0,0,0,0.45)]" />
           {/if}
         </button>
       {/each}

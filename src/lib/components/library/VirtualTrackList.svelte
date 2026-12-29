@@ -58,8 +58,10 @@
   let rows = $state<Track[]>([]);
   let loading = $state(false);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let fetchSeq = 0;
 
   async function fetchWindow(offset: number) {
+    const seq = ++fetchSeq;
     loading = true;
     try {
       const page = await api.queryTracksWindow({
@@ -70,13 +72,14 @@
         offset,
         limit: WINDOW_SIZE,
       });
+      if (seq !== fetchSeq) return;
       totalCount = page.totalCount;
       windowOffset = page.offset;
       rows = page.items;
     } catch (e: any) {
-      pushToast(e?.message ?? "Failed to load tracks", "error");
+      if (seq === fetchSeq) pushToast(e?.message ?? "Failed to load tracks", "error");
     } finally {
-      loading = false;
+      if (seq === fetchSeq) loading = false;
     }
   }
 
@@ -88,6 +91,10 @@
     refreshKey;
     fetchWindow(0);
     if (containerEl) containerEl.scrollTop = 0;
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      if (hoverTimer) clearTimeout(hoverTimer);
+    };
   });
 
   function onFilterInput() {
@@ -117,33 +124,35 @@
   }
 
   async function playFromRow(globalIdx: number, track: Track) {
-    pendingPlayUri = track.uri;
+    const reqUri = track.uri;
+    const reqCtx = contextUri;
+    const fallbackUris = rows.map((r) => r.uri);
+    const localIdx = Math.max(0, globalIdx - windowOffset);
+    pendingPlayUri = reqUri;
     try {
       if (scope.kind === "playlist") {
         const uris = await api.getPlaylistTrackUris(scope.uri);
         if (uris.length > 0 && sortBy === "position" && !filter.trim()) {
           await sendCmd({
             type: "playContext",
-            contextUri,
+            contextUri: reqCtx,
             trackUris: uris,
             startIndex: globalIdx,
           });
           return;
         }
       }
-      const uris = rows.map((r) => r.uri);
-      const localIdx = Math.max(0, globalIdx - windowOffset);
       await sendCmd({
         type: "playContext",
-        contextUri,
-        trackUris: uris,
+        contextUri: reqCtx,
+        trackUris: fallbackUris,
         startIndex: localIdx,
       });
     } catch {
-      await sendCmd({ type: "playTrack", trackUri: track.uri });
+      await sendCmd({ type: "playTrack", trackUri: reqUri });
     } finally {
       setTimeout(() => {
-        if (pendingPlayUri === track.uri) pendingPlayUri = null;
+        if (pendingPlayUri === reqUri) pendingPlayUri = null;
       }, 600);
     }
   }

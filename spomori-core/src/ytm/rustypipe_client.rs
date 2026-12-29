@@ -255,7 +255,7 @@ impl RustyPipeClient {
             content_length: Some(best.size),
             bitrate_kbps: best.bitrate / 1000,
             itag: Some(best.itag),
-            loudness_db: best.track.as_ref().and_then(|_| None),
+            loudness_db: best.track.as_ref().and(None),
             expires_at_unix_ms,
             source_backend: "rustypipe",
         })

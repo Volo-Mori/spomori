@@ -236,11 +236,10 @@ impl SpotifyAuth {
         let now_ms = local_unix_ms();
         {
             let guard = self.tokens.read().await;
-            if let Some(t) = guard.as_ref() {
-                if (!require_user || !t.is_anonymous) && t.expires_at_unix_ms > now_ms + 60_000 {
+            if let Some(t) = guard.as_ref()
+                && (!require_user || !t.is_anonymous) && t.expires_at_unix_ms > now_ms + 60_000 {
                     return Ok(t.clone());
                 }
-            }
         }
 
         if self.breaker.read().await.is_token_circuit_open() {
@@ -289,13 +288,11 @@ impl SpotifyAuth {
                 .header("Referer", "https://open.spotify.com/")
                 .send()
                 .await
-            {
-                if let Ok(body) = r.json::<ServerTimeResponse>().await {
+                && let Ok(body) = r.json::<ServerTimeResponse>().await {
                     let skew = body.server_time - local_unix_sec();
                     *self.time_skew_sec.write().await = Some(skew);
                     return body.server_time;
                 }
-            }
         }
         local_unix_sec()
     }
@@ -319,12 +316,11 @@ impl SpotifyAuth {
         {
             self.breaker.write().await.last_bundle_refresh = Some(Instant::now());
         }
-        if let Ok(true) = self.refresh_totp_secret_from_bundle().await {
-            if let Ok(mut tok) = self.exchange_token(sp_dc).await {
+        if let Ok(true) = self.refresh_totp_secret_from_bundle().await
+            && let Ok(mut tok) = self.exchange_token(sp_dc).await {
                 tok.client_token = self.fetch_client_token(&tok.client_id).await.ok();
                 return Ok(tok);
             }
-        }
 
         // Final fallback: legacy endpoint
         let mut tok = self.exchange_token_legacy(sp_dc).await?;
@@ -525,16 +521,14 @@ fn parse_totp_secret_from_js(js: &str) -> Option<TotpSecretConfig> {
                 .split(',')
                 .filter_map(|s| s.trim().parse::<u8>().ok())
                 .collect();
-            if nums.len() >= 10 {
-                if let Ok(ver) = cap[2].parse::<u32>() {
-                    if best.as_ref().map(|b| ver > b.version).unwrap_or(true) {
+            if nums.len() >= 10
+                && let Ok(ver) = cap[2].parse::<u32>()
+                    && best.as_ref().map(|b| ver > b.version).unwrap_or(true) {
                         best = Some(TotpSecretConfig {
                             version: ver,
                             secret_bytes: derive_secret_from_cipher(&nums),
                         });
                     }
-                }
-            }
         }
     }
 
@@ -561,11 +555,10 @@ fn unescape_js_string(s: &str) -> String {
                 }
                 Some('u') => {
                     let h: String = chars.by_ref().take(4).collect();
-                    if let Ok(v) = u32::from_str_radix(&h, 16) {
-                        if let Some(ch) = char::from_u32(v) {
+                    if let Ok(v) = u32::from_str_radix(&h, 16)
+                        && let Some(ch) = char::from_u32(v) {
                             out.push(ch);
                         }
-                    }
                 }
                 Some(other) => out.push(other),
                 None => break,

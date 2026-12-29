@@ -78,11 +78,10 @@ fn prewarm_meta_matches(meta: &PrewarmMeta, initial: &ResolvedStream, actual_len
     if meta.bytes_len != actual_len || actual_len == 0 || actual_len > PREWARM_BYTES {
         return false;
     }
-    if let Some(expected_len) = initial.content_length.filter(|&n| n > 0) {
-        if meta.content_length != expected_len {
+    if let Some(expected_len) = initial.content_length.filter(|&n| n > 0)
+        && meta.content_length != expected_len {
             return false;
         }
-    }
     true
 }
 
@@ -157,7 +156,7 @@ pub struct HttpRangeMediaSource {
 impl Drop for HttpRangeMediaSource {
     fn drop(&mut self) {
         let promoted = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.file.take(); // Ensure OS handle is closed before unlinking
             st.promoted
         };
@@ -187,13 +186,11 @@ pub async fn prewarm_first_bytes(
     let prewarm_path = final_path.with_extension(format!("{ext}.prewarm"));
     let meta_path = final_path.with_extension(format!("{ext}.prewarm.meta"));
     if prewarm_path.exists() && meta_path.exists() {
-        if let Ok(raw) = std::fs::read(&meta_path) {
-            if let Ok(meta) = serde_json::from_slice::<PrewarmMeta>(&raw) {
-                if meta.video_id == initial.video_id && meta.itag == initial.itag {
+        if let Ok(raw) = std::fs::read(&meta_path)
+            && let Ok(meta) = serde_json::from_slice::<PrewarmMeta>(&raw)
+                && meta.video_id == initial.video_id && meta.itag == initial.itag {
                     return true;
                 }
-            }
-        }
         let _ = std::fs::remove_file(&prewarm_path);
         let _ = std::fs::remove_file(&meta_path);
     }
@@ -228,11 +225,10 @@ pub async fn prewarm_first_bytes(
         Some(tot) => tot,
         None => return false,
     };
-    if let Some(expected) = initial.content_length.filter(|&n| n > 0) {
-        if total_len != expected {
+    if let Some(expected) = initial.content_length.filter(|&n| n > 0)
+        && total_len != expected {
             return false;
         }
-    }
     let etag = resp
         .headers()
         .get(reqwest::header::ETAG)
@@ -381,7 +377,10 @@ impl HttpRangeMediaSource {
             };
             st.file = Some(f);
         }
-        Ok(st.file.as_mut().unwrap())
+        st
+            .file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("range file handle missing"))
     }
 
     /// Returns `Ok(true)` if chunk is available, `Ok(false)` on clean EOF (HTTP 416 / past end).
@@ -391,7 +390,7 @@ impl HttpRangeMediaSource {
         }
 
         let (already_done, url, cur_backend, mut excluded_backends, total_len, expected_mime, promoted, full_eof) = {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let done = st.promoted || (chunk_idx < st.chunks_done.len() && st.chunks_done[chunk_idx]);
             (
                 done,
@@ -488,7 +487,7 @@ impl HttpRangeMediaSource {
                     return Ok(false);
                 }
                 Ok((200, _, Some(bytes))) if use_header_range && chunk_idx == 0 => {
-                    let mut st = self.state.lock().unwrap();
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     let len = bytes.len() as u64;
                     st.content_length = len;
                     st.full_response_eof = true;
@@ -515,16 +514,14 @@ impl HttpRangeMediaSource {
                     return Ok(len > 0);
                 }
                 Ok((200 | 206, content_range, Some(bytes))) => {
-                    let mut st = self.state.lock().unwrap();
-                    if st.content_length == 0 {
-                        if let Some(cr) = content_range {
-                            if let Some(tot) = parse_content_range_total(&cr) {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.content_length == 0
+                        && let Some(cr) = content_range
+                            && let Some(tot) = parse_content_range_total(&cr) {
                                 st.content_length = tot;
                                 let nc = tot.div_ceil(CHUNK_SIZE) as usize;
                                 st.chunks_done.resize(nc, false);
                             }
-                        }
-                    }
                     let expected_len = if st.content_length > 0 {
                         (st.content_length.saturating_sub(start)).min(end - start + 1)
                     } else {
@@ -536,7 +533,7 @@ impl HttpRangeMediaSource {
                         if transient_retries < RETRY_BACKOFF_MS.len() {
                             let delay = RETRY_BACKOFF_MS[transient_retries];
                             transient_retries += 1;
-                            self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                            self.rt.block_on(async { tokio::time::sleep(Duration::from_millis(delay)).await });
                             continue;
                         }
                         return Err(std::io::Error::new(
@@ -549,7 +546,7 @@ impl HttpRangeMediaSource {
                         if transient_retries < RETRY_BACKOFF_MS.len() {
                             let delay = RETRY_BACKOFF_MS[transient_retries];
                             transient_retries += 1;
-                            self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                            self.rt.block_on(async { tokio::time::sleep(Duration::from_millis(delay)).await });
                             continue;
                         }
                         return Err(std::io::Error::new(
@@ -559,7 +556,7 @@ impl HttpRangeMediaSource {
                     }
 
                     let written_len = bytes.len() as u64;
-                    let chunks_covered = ((written_len + CHUNK_SIZE - 1) / CHUNK_SIZE) as usize;
+                    let chunks_covered = written_len.div_ceil(CHUNK_SIZE) as usize;
                     let last_idx = chunk_idx + chunks_covered.saturating_sub(1);
                     if last_idx >= st.chunks_done.len() {
                         st.chunks_done.resize(last_idx + 1, false);
@@ -570,8 +567,8 @@ impl HttpRangeMediaSource {
                     let _ = f.flush();
                     // Only mark chunks fully written (or the final partial chunk at EOF)
                     let full_chunks = (written_len / CHUNK_SIZE) as usize;
-                    for ci in chunk_idx..(chunk_idx + full_chunks) {
-                        st.chunks_done[ci] = true;
+                    for slot in &mut st.chunks_done[chunk_idx..(chunk_idx + full_chunks)] {
+                        *slot = true;
                     }
                     if st.content_length > 0 && start + written_len >= st.content_length {
                         let tail = ((st.content_length - 1) / CHUNK_SIZE) as usize;
@@ -610,7 +607,7 @@ impl HttpRangeMediaSource {
                         excluded_backends.push(current_backend.clone());
                     }
                     {
-                        self.state.lock().unwrap().excluded_backends = excluded_backends.clone();
+                        self.state.lock().unwrap_or_else(|e| e.into_inner()).excluded_backends = excluded_backends.clone();
                     }
                     used_query_range = false;
                     transient_retries = 0;
@@ -642,7 +639,7 @@ impl HttpRangeMediaSource {
                                 if !excluded_backends.contains(&cand_backend) {
                                     excluded_backends.push(cand_backend.clone());
                                 }
-                                let mut st = self.state.lock().unwrap();
+                                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                                 st.excluded_backends = excluded_backends.clone();
                                 continue;
                             }
@@ -652,7 +649,7 @@ impl HttpRangeMediaSource {
                             );
                             current_url = s.url.clone();
                             current_backend = cand_backend.clone();
-                            let mut st = self.state.lock().unwrap();
+                            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                             st.stream_url = s.url;
                             st.source_backend = cand_backend;
                             st.excluded_backends = excluded_backends.clone();
@@ -666,10 +663,10 @@ impl HttpRangeMediaSource {
                         }
                     }
                 }
-                Ok((status, _, _)) if status >= 500 && transient_retries < RETRY_BACKOFF_MS.len() => {
+                Ok((status, _, _)) if (status == 429 || status >= 500) && transient_retries < RETRY_BACKOFF_MS.len() => {
                     let delay = RETRY_BACKOFF_MS[transient_retries];
                     transient_retries += 1;
-                    self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                    self.rt.block_on(async { tokio::time::sleep(Duration::from_millis(delay)).await });
                     continue;
                 }
                 Ok((status, _, _)) => {
@@ -683,7 +680,7 @@ impl HttpRangeMediaSource {
                     if transient_retries < RETRY_BACKOFF_MS.len() {
                         let delay = RETRY_BACKOFF_MS[transient_retries];
                         transient_retries += 1;
-                        self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
+                        self.rt.block_on(async { tokio::time::sleep(Duration::from_millis(delay)).await });
                         continue;
                     }
                     if excluded_backends.len() < 6 {
@@ -702,7 +699,7 @@ impl HttpRangeMediaSource {
                             if len_ok {
                                 current_url = s.url.clone();
                                 current_backend = s.source_backend.to_string();
-                                let mut st = self.state.lock().unwrap();
+                                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                                 st.stream_url = s.url;
                                 st.source_backend = current_backend.clone();
                                 st.excluded_backends = excluded_backends.clone();
@@ -729,7 +726,7 @@ fn promote_file(part: &PathBuf, final_path: &PathBuf) -> bool {
 
 impl Read for HttpRangeMediaSource {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let total = self.state.lock().unwrap().content_length;
+        let total = self.state.lock().unwrap_or_else(|e| e.into_inner()).content_length;
         if total > 0 && self.cursor >= total {
             return Ok(0);
         }
@@ -738,7 +735,7 @@ impl Read for HttpRangeMediaSource {
             return Ok(0);
         }
 
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let total_now = st.content_length;
         if total_now > 0 && self.cursor >= total_now {
             return Ok(0);
@@ -760,7 +757,10 @@ impl Read for HttpRangeMediaSource {
                 OpenOptions::new().read(true).write(true).open(target)?
             });
         }
-        let f = st.file.as_mut().unwrap();
+        let f = st
+            .file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("range file handle missing"))?;
         f.seek(SeekFrom::Start(self.cursor))?;
         let n = f.read(&mut buf[..to_read])?;
         self.cursor += n as u64;
@@ -770,7 +770,7 @@ impl Read for HttpRangeMediaSource {
 
 impl Seek for HttpRangeMediaSource {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        let total = self.state.lock().unwrap().content_length;
+        let total = self.state.lock().unwrap_or_else(|e| e.into_inner()).content_length;
         let new_pos = match pos {
             SeekFrom::Start(p) => p as i128,
             SeekFrom::Current(d) => self.cursor as i128 + d as i128,
@@ -806,7 +806,7 @@ impl MediaSource for HttpRangeMediaSource {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        let len = self.state.lock().unwrap().content_length;
+        let len = self.state.lock().unwrap_or_else(|e| e.into_inner()).content_length;
         if len > 0 { Some(len) } else { None }
     }
 }
@@ -937,5 +937,347 @@ mod tests {
         assert!(out.contains("range=65536-327679"));
         assert!(out.contains("itag=251"));
         assert!(out.contains("mime=audio"));
+    }
+
+    #[test]
+    fn append_range_query_handles_no_query_and_multiple_edge_cases() {
+        let u_none = "https://rr1.googlevideo.com/videoplayback";
+        assert_eq!(
+            append_range_query(u_none, 0, 65535),
+            "https://rr1.googlevideo.com/videoplayback?range=0-65535"
+        );
+        let u_no_range = "https://rr1.googlevideo.com/videoplayback?itag=251";
+        assert_eq!(
+            append_range_query(u_no_range, 10, 20),
+            "https://rr1.googlevideo.com/videoplayback?itag=251&range=10-20"
+        );
+        let u_dup_range = "https://rr1.googlevideo.com/videoplayback?range=0-1&itag=251&range=2-3&";
+        let out = append_range_query(u_dup_range, 100, 200);
+        assert_eq!(out.matches("range=").count(), 1);
+        assert!(out.ends_with("range=100-200"));
+    }
+
+    #[test]
+    fn prewarm_meta_matches_validates_all_edge_cases() {
+        let base = test_stream("vid1", Some(251), Some(100_000));
+        let valid = PrewarmMeta {
+            video_id: "vid1".into(),
+            itag: Some(251),
+            content_length: 100_000,
+            etag: Some("\"e1\"".into()),
+            last_modified: Some("Mon, 01 Jan 2026 00:00:00 GMT".into()),
+            bytes_len: 1024,
+        };
+        assert!(prewarm_meta_matches(&valid, &base, 1024));
+        // Zero actual_len rejected
+        assert!(!prewarm_meta_matches(&valid, &base, 0));
+        // actual_len != meta.bytes_len rejected
+        assert!(!prewarm_meta_matches(&valid, &base, 512));
+        // Exceeds PREWARM_BYTES rejected
+        let oversized = PrewarmMeta {
+            bytes_len: PREWARM_BYTES + 1,
+            ..valid.clone()
+        };
+        assert!(!prewarm_meta_matches(&oversized, &base, PREWARM_BYTES + 1));
+        // Mismatched video_id, itag, content_length
+        assert!(!prewarm_meta_matches(&valid, &test_stream("vid2", Some(251), Some(100_000)), 1024));
+        assert!(!prewarm_meta_matches(&valid, &test_stream("vid1", Some(140), Some(100_000)), 1024));
+        assert!(!prewarm_meta_matches(&valid, &test_stream("vid1", Some(251), Some(99_999)), 1024));
+        // Unknown stream content_length allows matching meta
+        assert!(prewarm_meta_matches(&valid, &test_stream("vid1", Some(251), None), 1024));
+    }
+
+    #[derive(Clone)]
+    struct RecordedReq {
+        target: String,
+        range: Option<String>,
+    }
+
+    fn deterministic_payload(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| ((i * 31 + 17) ^ (i >> 8)) as u8)
+            .collect()
+    }
+
+    fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        h.update(data);
+        h.finalize().into()
+    }
+
+    async fn read_http_request(sock: &mut tokio::net::TcpStream) -> Option<RecordedReq> {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::with_capacity(2048);
+        let mut tmp = [0u8; 1024];
+        loop {
+            let n = sock.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 16_384 {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines = text.split("\r\n");
+        let req_line = lines.next()?;
+        let target = req_line.split_whitespace().nth(1)?.to_string();
+        let mut range = None;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':')
+                && k.trim().eq_ignore_ascii_case("range") {
+                    range = Some(v.trim().to_string());
+                }
+        }
+        Some(RecordedReq { target, range })
+    }
+
+    fn parse_range_bounds(range_hdr: &str) -> Option<(u64, u64)> {
+        let spec = range_hdr.strip_prefix("bytes=")?;
+        let (s, e) = spec.split_once('-')?;
+        if s.is_empty() || e.is_empty() {
+            return None;
+        }
+        Some((s.parse().ok()?, e.parse().ok()?))
+    }
+
+    fn open_mock_env(
+        rt: &tokio::runtime::Runtime,
+        url: String,
+        content_length: Option<u64>,
+    ) -> (tempfile::TempDir, HttpRangeMediaSource) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let cache = UnifiedCacheManager::new(db, dir.path().join("cache")).unwrap();
+        let resolver = Arc::new(YtmAudioResolver::new(dir.path().join("rp"), None));
+        let http = Client::builder().no_proxy().build().unwrap();
+        let initial = ResolvedStream {
+            video_id: "mockvid".into(),
+            url,
+            mime_type: "audio/webm".into(),
+            content_length,
+            bitrate_kbps: 128,
+            itag: Some(251),
+            loudness_db: None,
+            expires_at_unix_ms: i64::MAX,
+            source_backend: "VISIONOS",
+        };
+        let (src, _buf) = HttpRangeMediaSource::open_remote(
+            "spotify:track:mock".into(),
+            initial,
+            true,
+            100 * 1024 * 1024,
+            false,
+            cache,
+            resolver,
+            http,
+            rt.handle().clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        (dir, src)
+    }
+
+    async fn spawn_mock_range_server<F>(
+        handler: F,
+    ) -> (String, Arc<Mutex<Vec<RecordedReq>>>)
+    where
+        F: Fn(RecordedReq, usize) -> (u16, Option<String>, Vec<u8>) + Send + Sync + 'static,
+    {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let rec_clone = recorded.clone();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            let mut req_idx = 0usize;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let req_opt = read_http_request(&mut sock).await;
+                let Some(req) = req_opt else {
+                    continue;
+                };
+                rec_clone.lock().unwrap().push(req.clone());
+                let cur = req_idx;
+                req_idx += 1;
+                let (status, content_range, body) = handler(req, cur);
+                let reason = match status {
+                    200 => "OK",
+                    206 => "Partial Content",
+                    403 => "Forbidden",
+                    416 => "Range Not Satisfiable",
+                    429 => "Too Many Requests",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                let mut hdr = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                if let Some(cr) = content_range {
+                    hdr.push_str(&format!("Content-Range: {cr}\r\n"));
+                }
+                hdr.push_str("\r\n");
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                if !body.is_empty() {
+                    let _ = sock.write_all(&body).await;
+                }
+                let _ = sock.flush().await;
+            }
+        });
+        (format!("http://{addr}/audio"), recorded)
+    }
+
+    #[test]
+    fn mock_server_assembles_multi_chunk_exact_sha256_with_bounded_ranges() {
+        // 1.5 MiB + 1 byte (non-aligned, forces exact 1-byte EOF boundary chunk)
+        let payload = Arc::new(deterministic_payload(1_572_865));
+        let total = payload.len() as u64;
+        let expected_sha = sha256_bytes(&payload);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let p_srv = payload.clone();
+        let (url, recorded) = rt.block_on(spawn_mock_range_server(move |req, _| {
+            let Some(rng) = req.range.as_deref() else {
+                return (400, None, Vec::new());
+            };
+            let Some((s, e)) = parse_range_bounds(rng) else {
+                return (400, None, Vec::new());
+            };
+            if s >= total {
+                return (416, Some(format!("bytes */{total}")), Vec::new());
+            }
+            let e = e.min(total - 1);
+            let slice = p_srv[s as usize..=e as usize].to_vec();
+            (206, Some(format!("bytes {s}-{e}/{total}")), slice)
+        }));
+
+        let (_dir, mut src) = open_mock_env(&rt, url, Some(total));
+        let mut out = Vec::new();
+        src.read_to_end(&mut out).unwrap();
+
+        assert_eq!(out.len(), payload.len());
+        assert_eq!(sha256_bytes(&out), expected_sha);
+
+        let reqs = recorded.lock().unwrap();
+        assert!(reqs.len() >= 2, "expected multi-chunk fetches, got {}", reqs.len());
+        for r in reqs.iter() {
+            assert_eq!(r.target, "/audio");
+            let rng = r.range.as_deref().expect("every request must carry bounded Range header");
+            assert!(!rng.ends_with('-'), "open-ended Range forbidden: {rng}");
+            let (s, e) = parse_range_bounds(rng).expect("Range must specify both start and end");
+            assert!(s <= e && e < total, "invalid range bounds: {rng} for total {total}");
+        }
+    }
+
+    #[test]
+    fn mock_server_handles_200_ok_fallback_on_offset_zero() {
+        let payload = Arc::new(deterministic_payload(80_000));
+        let expected_sha = sha256_bytes(&payload);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let p_srv = payload.clone();
+        let (url, recorded) = rt.block_on(spawn_mock_range_server(move |_, _| {
+            (200, None, p_srv.to_vec())
+        }));
+
+        let (_dir, mut src) = open_mock_env(&rt, url, None);
+        let mut out = Vec::new();
+        src.read_to_end(&mut out).unwrap();
+
+        assert_eq!(out.len(), payload.len());
+        assert_eq!(sha256_bytes(&out), expected_sha);
+        assert_eq!(recorded.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn mock_server_handles_416_eof_cleanly() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (url, _recorded) = rt.block_on(spawn_mock_range_server(|_, _| {
+            (416, Some("bytes */0".into()), Vec::new())
+        }));
+
+        let (_dir, mut src) = open_mock_env(&rt, url, None);
+        let mut buf = [0u8; 64];
+        let n = src.read(&mut buf).unwrap();
+        assert_eq!(n, 0, "416 must return clean EOF (0 bytes)");
+    }
+
+    #[test]
+    fn mock_server_retries_429_and_503_without_false_eof() {
+        let payload = Arc::new(deterministic_payload(100_000));
+        let total = payload.len() as u64;
+        let expected_sha = sha256_bytes(&payload);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let p_srv = payload.clone();
+        let (url, recorded) = rt.block_on(spawn_mock_range_server(move |req, idx| {
+            // First request returns 429, second returns 503, subsequent return 206
+            if idx == 0 {
+                return (429, None, Vec::new());
+            }
+            if idx == 1 {
+                return (503, None, Vec::new());
+            }
+            let (s, e) = req
+                .range
+                .as_deref()
+                .and_then(parse_range_bounds)
+                .unwrap_or((0, total - 1));
+            let e = e.min(total - 1);
+            (
+                206,
+                Some(format!("bytes {s}-{e}/{total}")),
+                p_srv[s as usize..=e as usize].to_vec(),
+            )
+        }));
+
+        let (_dir, mut src) = open_mock_env(&rt, url, Some(total));
+        let mut out = Vec::new();
+        src.read_to_end(&mut out).unwrap();
+
+        assert_eq!(out.len(), payload.len());
+        assert_eq!(sha256_bytes(&out), expected_sha);
+        assert!(
+            recorded.lock().unwrap().len() >= 4,
+            "expected retries after 429 and 503"
+        );
+    }
+
+    #[test]
+    fn mock_server_seek_beyond_start_reads_exact_tail_byte() {
+        let payload = Arc::new(deterministic_payload(131_073)); // 128 KiB + 1 byte
+        let total = payload.len() as u64;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let p_srv = payload.clone();
+        let (url, _recorded) = rt.block_on(spawn_mock_range_server(move |req, _| {
+            let (s, e) = req
+                .range
+                .as_deref()
+                .and_then(parse_range_bounds)
+                .unwrap_or((0, total - 1));
+            if s >= total {
+                return (416, Some(format!("bytes */{total}")), Vec::new());
+            }
+            let e = e.min(total - 1);
+            (
+                206,
+                Some(format!("bytes {s}-{e}/{total}")),
+                p_srv[s as usize..=e as usize].to_vec(),
+            )
+        }));
+
+        let (_dir, mut src) = open_mock_env(&rt, url, Some(total));
+        let pos = src.seek(SeekFrom::End(-1)).unwrap();
+        assert_eq!(pos, total - 1);
+        let mut tail = [0u8; 4];
+        let n = src.read(&mut tail).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(tail[0], payload[payload.len() - 1]);
+        // Next read at EOF returns 0 without 416 error
+        assert_eq!(src.read(&mut tail).unwrap(), 0);
     }
 }

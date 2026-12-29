@@ -33,11 +33,10 @@ impl SpectrumTap {
 
     pub fn set_active(&self, enabled: bool) {
         self.active.store(enabled, Ordering::Release);
-        if !enabled {
-            if let Ok(mut c) = self.consumer.lock() {
+        if !enabled
+            && let Ok(mut c) = self.consumer.lock() {
                 while c.pop().is_ok() {}
             }
-        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -138,10 +137,16 @@ impl SpectrumAnalyzer {
                 sum_sq += re * re + im * im;
             }
             let rms_mag = (sum_sq / count as f32).sqrt() * inv_n;
+            let safe_mag = if rms_mag.is_finite() { rms_mag.max(1e-6) } else { 1e-6 };
             // Convert magnitude to perceptually pleasing dB range [-62 dB .. -4 dB]
-            let db = 20.0 * (rms_mag.max(1e-6)).log10();
+            let db = 20.0 * safe_mag.log10();
             let tilt = (b as f32 / (SPECTRUM_BANDS as f32 - 1.0)) * 8.0; // slight high-end lift
-            let norm = ((db + 62.0 + tilt) / 58.0).clamp(0.0, 1.0);
+            let raw_norm = (db + 62.0 + tilt) / 58.0;
+            let norm = if raw_norm.is_finite() {
+                raw_norm.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
 
             let prev = self.smoothed[b];
             let next = if norm > prev {
@@ -286,5 +291,38 @@ mod tests {
         assert!(analyzer.analyze_tap(&tap).is_some());
         tap.set_active(false);
         assert!(analyzer.analyze_tap(&tap).is_none());
+    }
+
+    #[test]
+    fn spectrum_nan_and_inf_samples_stay_within_u8_bounds() {
+        let mut analyzer = SpectrumAnalyzer::new(48_000);
+        let samples: Vec<f32> = (0..FFT_SIZE)
+            .map(|i| match i % 4 {
+                0 => f32::NAN,
+                1 => f32::INFINITY,
+                2 => f32::NEG_INFINITY,
+                _ => 0.0,
+            })
+            .collect();
+        analyzer.push_samples(&samples);
+        let bands = analyzer.compute_bands();
+        assert_eq!(bands.len(), SPECTRUM_BANDS);
+        assert!(bands.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn spectrum_extreme_amplitude_stays_bounded_0_to_255() {
+        let mut analyzer = SpectrumAnalyzer::new(48_000);
+        let samples: Vec<f32> = (0..FFT_SIZE)
+            .map(|i| (2.0 * PI * 440.0 * i as f32 / 48_000.0).sin() * 1_000.0)
+            .collect();
+        analyzer.push_samples(&samples);
+        let mut bands = [0u8; SPECTRUM_BANDS];
+        // Run a few frames so attack smoothing converges
+        for _ in 0..5 {
+            bands = analyzer.compute_bands();
+        }
+        assert_eq!(bands.len(), SPECTRUM_BANDS);
+        assert!(bands.iter().any(|&b| b > 200));
     }
 }

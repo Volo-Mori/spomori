@@ -138,11 +138,10 @@ pub async fn resolve_via_ytdlp(
 pub fn parse_expire_param(url: &str) -> Option<i64> {
     let query = url.split('?').nth(1)?;
     for part in query.split('&') {
-        if let Some(val) = part.strip_prefix("expire=") {
-            if let Ok(sec) = val.parse::<i64>() {
+        if let Some(val) = part.strip_prefix("expire=")
+            && let Ok(sec) = val.parse::<i64>() {
                 return Some(sec * 1000);
             }
-        }
     }
     None
 }

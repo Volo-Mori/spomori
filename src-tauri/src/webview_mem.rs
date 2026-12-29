@@ -12,8 +12,8 @@ pub fn set_low_memory_mode(window: &WebviewWindow, low: bool) {
             };
             use windows_core::Interface;
 
-            if let Ok(core) = platform_wv.controller().CoreWebView2() {
-                if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+            if let Ok(core) = platform_wv.controller().CoreWebView2()
+                && let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
                     let level = if low {
                         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
                     } else {
@@ -21,7 +21,6 @@ pub fn set_low_memory_mode(window: &WebviewWindow, low: bool) {
                     };
                     let _ = wv19.SetMemoryUsageTargetLevel(level);
                 }
-            }
         });
     }
     #[cfg(not(target_os = "windows"))]

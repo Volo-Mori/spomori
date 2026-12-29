@@ -23,13 +23,16 @@
   let accent = $derived(fixedScope?.kind === "liked" ? "#4B39A8" : (summary?.accentHex ?? "#1db954"));
 
   async function load(force = false) {
-    if (!uri || fixedScope) return;
+    const reqUri = uri;
+    if (!reqUri || fixedScope) return;
     try {
-      summary = await api.getPlaylistDetail(uri, force);
-      draftName = summary.name;
+      const detail = await api.getPlaylistDetail(reqUri, force);
+      if (uri !== reqUri) return;
+      summary = detail;
+      draftName = detail.name;
       refreshKey += 1;
     } catch (e: any) {
-      pushToast(e?.message ?? "Failed to load playlist", "error");
+      if (uri === reqUri) pushToast(e?.message ?? "Failed to load playlist", "error");
     }
   }
 
@@ -67,15 +70,17 @@
   }
 
   async function saveRename() {
-    if (!uri || !draftName.trim()) {
+    const reqUri = uri;
+    const nextName = draftName.trim();
+    if (!reqUri || !nextName) {
       editingName = false;
       return;
     }
     try {
-      await api.renamePlaylist(uri, draftName.trim());
-      if (summary) summary = { ...summary, name: draftName.trim() };
+      await api.renamePlaylist(reqUri, nextName);
+      if (uri === reqUri && summary) summary = { ...summary, name: nextName };
       await refreshLibrary();
-      pushToast(`Renamed to "${draftName.trim()}"`);
+      pushToast(`Renamed to "${nextName}"`);
     } catch (e: any) {
       pushToast(e?.message ?? "Rename failed", "error");
     } finally {

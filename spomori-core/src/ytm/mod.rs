@@ -95,29 +95,40 @@ impl YtmAudioResolver {
         Self {
             fast: InnerTubeFastResolver::new(),
             rp: RustyPipeClient::new(storage_dir),
-            url_cache: Mutex::new(LruCache::new(NonZeroUsize::new(512).unwrap())),
+            url_cache: Mutex::new(LruCache::new(NonZeroUsize::new(512).unwrap_or(NonZeroUsize::MIN))),
             rp_breaker: Mutex::new(SessionCircuitBreaker::new()),
             ytdlp_path: Mutex::new(ytdlp_path),
         }
     }
 
     pub fn set_ytdlp_path(&self, path: Option<String>) {
-        *self.ytdlp_path.lock().unwrap() = path;
+        if let Ok(mut g) = self.ytdlp_path.lock() {
+            *g = path;
+        }
     }
 
     pub fn resolver_status(&self) -> ResolverStatus {
-        self.rp_breaker.lock().unwrap().status()
+        self.rp_breaker
+            .lock()
+            .map(|b| b.status())
+            .unwrap_or(ResolverStatus {
+                rustypipe_bypassed: false,
+                consecutive_failures: 0,
+                last_failure: None,
+            })
     }
 
     pub fn reset_rustypipe_breaker(&self) -> ResolverStatus {
         self.fast.reset_cooldowns();
-        let mut b = self.rp_breaker.lock().unwrap();
+        let mut b = self.rp_breaker.lock().unwrap_or_else(|e| e.into_inner());
         b.reset();
         b.status()
     }
 
     pub fn invalidate_url(&self, video_id: &str) {
-        self.url_cache.lock().unwrap().pop(video_id);
+        if let Ok(mut c) = self.url_cache.lock() {
+            c.pop(video_id);
+        }
     }
 
     pub async fn search_catalog(&self, query: &str, limit: u32) -> Result<SearchResults, CoreError> {
@@ -156,29 +167,35 @@ impl YtmAudioResolver {
             .resolve_direct_excluding(video_id, prefer_opus, excluded_backends)
             .await
         {
-            self.url_cache
-                .lock()
-                .unwrap()
-                .put(video_id.to_string(), stream.clone());
+            if let Ok(mut c) = self.url_cache.lock() {
+                c.put(video_id.to_string(), stream.clone());
+            }
             return Ok(stream);
         }
 
         // 2. RustyPipe extractor fallback (with session circuit breaker)
-        let rp_bypassed = self.rp_breaker.lock().unwrap().is_bypassed();
+        let rp_bypassed = self
+            .rp_breaker
+            .lock()
+            .map(|b| b.is_bypassed())
+            .unwrap_or(false);
         if !rp_bypassed {
             match self.rp.resolve_stream(video_id, prefer_opus).await {
                 Ok(stream) => {
-                    self.rp_breaker.lock().unwrap().record_success();
-                    self.url_cache
-                        .lock()
-                        .unwrap()
-                        .put(video_id.to_string(), stream.clone());
+                    if let Ok(mut b) = self.rp_breaker.lock() {
+                        b.record_success();
+                    }
+                    if let Ok(mut c) = self.url_cache.lock() {
+                        c.put(video_id.to_string(), stream.clone());
+                    }
                     return Ok(stream);
                 }
                 Err(e) => {
                     let msg = e.to_string();
                     tracing::warn!("rustypipe resolve failed for {video_id}: {msg}");
-                    self.rp_breaker.lock().unwrap().record_failure(msg);
+                    if let Ok(mut b) = self.rp_breaker.lock() {
+                        b.record_failure(msg);
+                    }
                 }
             }
         }
@@ -186,14 +203,13 @@ impl YtmAudioResolver {
         // 3. Desktop yt-dlp fallback (gated off on Android/iOS so mobile runs 100% pure Rust)
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            let custom_path = self.ytdlp_path.lock().unwrap().clone();
+            let custom_path = self.ytdlp_path.lock().ok().and_then(|g| g.clone());
             let stream =
                 ytdlp_fallback::resolve_via_ytdlp(video_id, prefer_opus, custom_path.as_deref())
                     .await?;
-            self.url_cache
-                .lock()
-                .unwrap()
-                .put(video_id.to_string(), stream.clone());
+            if let Ok(mut c) = self.url_cache.lock() {
+                c.put(video_id.to_string(), stream.clone());
+            }
             Ok(stream)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -221,15 +237,13 @@ impl AudioResolver for YtmAudioResolver {
         prefer_opus: bool,
     ) -> Result<ResolvedStream, CoreError> {
         let now = chrono::Utc::now().timestamp_millis();
-        {
-            let mut cache = self.url_cache.lock().unwrap();
-            if let Some(hit) = cache.get(video_id) {
+        if let Ok(mut cache) = self.url_cache.lock()
+            && let Some(hit) = cache.get(video_id) {
                 // 5-minute safety margin before YouTube expire= timestamp
                 if hit.expires_at_unix_ms > now + 300_000 {
                     return Ok(hit.clone());
                 }
             }
-        }
         self.resolve_fresh(video_id, prefer_opus).await
     }
 }
@@ -257,5 +271,48 @@ mod tests {
         assert!(!b.is_bypassed());
         assert_eq!(b.status().consecutive_failures, 0);
         assert!(b.status().last_failure.is_none());
+    }
+
+    #[test]
+    fn session_breaker_record_success_clears_failure_and_bypass() {
+        let mut b = SessionCircuitBreaker::new();
+        b.record_failure("err1".into());
+        assert_eq!(b.status().consecutive_failures, 1);
+        b.record_success();
+        assert_eq!(b.status().consecutive_failures, 0);
+        assert!(!b.is_bypassed());
+        assert!(b.status().last_failure.is_none());
+
+        b.record_failure("err2".into());
+        b.record_failure("err3".into());
+        assert!(b.is_bypassed());
+        b.record_success();
+        assert!(!b.is_bypassed());
+        assert_eq!(b.status().consecutive_failures, 0);
+    }
+
+    #[test]
+    fn url_cache_invalidation_removes_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = YtmAudioResolver::new(dir.path().to_path_buf(), None);
+        let stream = ResolvedStream {
+            video_id: "vid123".into(),
+            url: "https://example.invalid/audio".into(),
+            mime_type: "audio/webm".into(),
+            content_length: Some(1234),
+            bitrate_kbps: 128,
+            itag: Some(251),
+            loudness_db: None,
+            expires_at_unix_ms: i64::MAX,
+            source_backend: "VISIONOS",
+        };
+        resolver
+            .url_cache
+            .lock()
+            .unwrap()
+            .put("vid123".into(), stream);
+        assert!(resolver.url_cache.lock().unwrap().peek("vid123").is_some());
+        resolver.invalidate_url("vid123");
+        assert!(resolver.url_cache.lock().unwrap().peek("vid123").is_none());
     }
 }

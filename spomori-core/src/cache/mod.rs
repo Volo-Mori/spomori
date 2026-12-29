@@ -33,7 +33,7 @@ impl UnifiedCacheManager {
         let mut hasher = Sha256::new();
         hasher.update(track_uri.as_bytes());
         let hex = hex::encode(hasher.finalize());
-        let rel = format!("blobs/{}/{}.{}", &hex[0..2], &hex, ext);
+        let rel = format!("blobs/{}/{}.{}", &hex[0..2], hex, ext);
         let full = self.cache_dir.join(&rel);
         (rel, full)
     }
@@ -41,14 +41,13 @@ impl UnifiedCacheManager {
     pub fn lookup_audio_file(&self, track_uri: &str) -> Result<Option<(PathBuf, String)>, CoreError> {
         let key = Self::audio_key(track_uri);
         let row = self.db.read(|conn| cache_repo::get_blob(conn, &key))?;
-        if let Some(b) = row {
-            if let Some(rel) = b.file_path {
+        if let Some(b) = row
+            && let Some(rel) = b.file_path {
                 let full = self.cache_dir.join(&rel);
                 if full.exists() {
                     return Ok(Some((full, b.mime_type)));
                 }
             }
-        }
         Ok(None)
     }
 
@@ -94,8 +93,8 @@ impl UnifiedCacheManager {
         let digest = hex::encode(hasher.finalize());
         let key = format!("art:{digest}");
         let blob = self.db.read(|conn| cache_repo::get_blob(conn, &key))?;
-        if let Some(b) = blob {
-            if let Some(data) = b.data {
+        if let Some(b) = blob
+            && let Some(data) = b.data {
                 let ext = if b.mime_type.contains("png") { "png" } else { "jpg" };
                 let out = self.cache_dir.join(format!("art_{}.{}", &digest[..16], ext));
                 if !out.exists() {
@@ -103,7 +102,6 @@ impl UnifiedCacheManager {
                 }
                 return Ok(Some(out));
             }
-        }
         Ok(None)
     }
 

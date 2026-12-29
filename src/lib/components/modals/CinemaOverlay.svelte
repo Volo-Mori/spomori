@@ -55,9 +55,11 @@
     palette = [base, `${base}66`, "#07090d"];
     const url = track?.artworkUrl;
     if (!open || !url) return;
+    let cancelled = false;
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
+      if (cancelled) return;
       try {
         const c = document.createElement("canvas");
         c.width = 12;
@@ -92,6 +94,7 @@
       } catch {}
     };
     img.src = url;
+    return () => { cancelled = true; };
   });
 
   $effect(() => {
@@ -279,6 +282,7 @@
             <img
               src={track.artworkUrl}
               alt={track.title}
+              decoding="async"
               class="relative aspect-square w-full rounded-2xl object-cover shadow-2xl ring-1 ring-white/15 transition-opacity duration-500"
             />
           {:else}

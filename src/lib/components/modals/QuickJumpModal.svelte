@@ -26,16 +26,21 @@
     }
   });
 
+  let searchSeq = 0;
+
   function onInput() {
     if (timer) clearTimeout(timer);
     const q = query.trim();
     if (!q) {
+      searchSeq += 1;
       results = null;
       return;
     }
+    const seq = ++searchSeq;
     timer = setTimeout(async () => {
       try {
-        results = await api.searchCatalog(q, 6);
+        const next = await api.searchCatalog(q, 6);
+        if (seq === searchSeq) results = next;
       } catch {}
     }, 180);
   }

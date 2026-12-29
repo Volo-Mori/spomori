@@ -1,6 +1,6 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
-        if let Ok(ndk) = std::env::var("NDK_HOME").or_else(|_| std::env::var("ANDROID_NDK_HOME")) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
+        && let Ok(ndk) = std::env::var("NDK_HOME").or_else(|_| std::env::var("ANDROID_NDK_HOME")) {
             let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
             let triple = match arch.as_str() {
                 "aarch64" => Some("aarch64-linux-android"),
@@ -19,6 +19,5 @@ fn main() {
                 }
             }
         }
-    }
     tauri_build::build()
 }

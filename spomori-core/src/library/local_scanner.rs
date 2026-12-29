@@ -78,13 +78,11 @@ pub fn probe_local_track(path: &Path) -> Track {
         if let Ok(mut probed) =
             build_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
         {
-            if let Some(t) = probed.default_track(TrackType::Audio) {
-                if let (Some(dur), Some(tb)) = (t.duration, t.time_base) {
-                    if let Some(d) = tb.calc_duration(dur) {
+            if let Some(t) = probed.default_track(TrackType::Audio)
+                && let (Some(dur), Some(tb)) = (t.duration, t.time_base)
+                    && let Some(d) = tb.calc_duration(dur) {
                         duration_ms = (d.as_secs_f64() * 1000.0).round() as u64;
                     }
-                }
-            }
             if let Some(meta) = probed.metadata().current() {
                 for tag in &meta.media.tags {
                     if let Some(std_tag) = &tag.std {

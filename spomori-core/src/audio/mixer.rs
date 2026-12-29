@@ -181,8 +181,12 @@ impl DualDeckMixer {
         while let Ok(cmd) = self.cmd_rx.pop() {
             match cmd {
                 RtDspCmd::SetPlaying(p) => self.playing = p,
-                RtDspCmd::SetVolume(v) => self.volume = v.clamp(0.0, 1.0),
-                RtDspCmd::SetFadeMultiplier(m) => self.target_fade_mult = m.clamp(0.0, 1.0),
+                RtDspCmd::SetVolume(v) => {
+                    self.volume = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.85 };
+                }
+                RtDspCmd::SetFadeMultiplier(m) => {
+                    self.target_fade_mult = if m.is_finite() { m.clamp(0.0, 1.0) } else { 1.0 };
+                }
                 RtDspCmd::SetMute(m) => self.muted = m,
                 RtDspCmd::SetEq {
                     enabled,
@@ -195,7 +199,7 @@ impl DualDeckMixer {
                     reverb_wet,
                     reverb_room,
                 } => {
-                    self.target_speed = speed.clamp(0.5, 2.0);
+                    self.target_speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
                     self.pitch.set_ratio(pitch_ratio);
                     self.reverb.set_params(reverb_wet, reverb_room);
                 }
@@ -259,6 +263,7 @@ impl DualDeckMixer {
     /// Reads the next frame from a deck at the given variable speed (0.5x–2.0x)
     /// without letting `phase` accumulate unboundedly on ring underrun/EOF.
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn pull_deck_with_speed(
         id: DeckId,
         a: &mut Consumer<StereoFrame>,
@@ -443,11 +448,10 @@ impl DualDeckMixer {
             let out_l = soft_limit(eq_l * total_gain);
             let out_r = soft_limit(eq_r * total_gain);
 
-            if push_spectrum {
-                if let Some(ref mut tx) = self.spectrum_tx {
+            if push_spectrum
+                && let Some(ref mut tx) = self.spectrum_tx {
                     let _ = tx.push((out_l + out_r) * 0.5);
                 }
-            }
 
             let base = f * channels;
             if channels >= 2 {
@@ -666,6 +670,157 @@ mod tests {
         assert!(
             (18..=24).contains(&played_b),
             "expected ~20 source frames consumed on incoming deck at 0.5x, got {played_b}"
+        );
+    }
+
+    #[test]
+    fn dsp_pipeline_nan_inf_and_zero_buffer_safety() {
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(256);
+        let (_b_tx, b_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let eq_cfg = EqConfig {
+            enabled: true,
+            bands_db: [12.0; 10],
+            auto_preamp: true,
+            ..Default::default()
+        };
+        let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, tel, 48_000, &eq_cfg);
+        // Zero-length buffer must not panic
+        let mut empty: [f32; 0] = [];
+        mixer.fill_output(&mut empty, 2);
+
+        // Push NaN / Inf / denormals
+        for i in 0..64 {
+            let v = match i % 4 {
+                0 => f32::NAN,
+                1 => f32::INFINITY,
+                2 => f32::NEG_INFINITY,
+                _ => 1e-38,
+            };
+            a_tx.push([v, -v]).unwrap();
+        }
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+        cmd_tx.push(RtDspCmd::SetVolume(f32::NAN)).unwrap();
+        cmd_tx
+            .push(RtDspCmd::SetDsp {
+                speed: f32::NAN,
+                pitch_ratio: f32::INFINITY,
+                reverb_wet: 0.5,
+                reverb_room: 0.9,
+            })
+            .unwrap();
+        let mut buf = [0.0_f32; 128];
+        mixer.fill_output(&mut buf, 2);
+        assert!(buf.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+    }
+
+    #[test]
+    fn dsp_mixer_speed_and_pitch_bounds_clamped() {
+        let (_a_tx, a_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (_b_tx, b_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, tel, 48_000, &EqConfig::default());
+
+        cmd_tx
+            .push(RtDspCmd::SetDsp {
+                speed: 0.1,
+                pitch_ratio: 5.0,
+                reverb_wet: 2.0,
+                reverb_room: -1.0,
+            })
+            .unwrap();
+        let mut buf = [0.0_f32; 16];
+        mixer.fill_output(&mut buf, 2);
+        assert_eq!(mixer.target_speed, 0.5);
+
+        cmd_tx
+            .push(RtDspCmd::SetDsp {
+                speed: 8.0,
+                pitch_ratio: 0.1,
+                reverb_wet: 0.0,
+                reverb_room: 0.5,
+            })
+            .unwrap();
+        mixer.fill_output(&mut buf, 2);
+        assert_eq!(mixer.target_speed, 2.0);
+    }
+
+    #[test]
+    fn dsp_mixer_auto_preamp_prevents_hard_clipping() {
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(512);
+        let (_b_tx, b_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let eq_cfg = EqConfig {
+            enabled: true,
+            bands_db: [12.0; 10],
+            auto_preamp: true,
+            ..Default::default()
+        };
+        let mut mixer = DualDeckMixer::new(a_rx, b_rx, cmd_rx, tel, 48_000, &eq_cfg);
+        for i in 0..256 {
+            let s = (i as f32 * 0.13).sin() * 1.0;
+            a_tx.push([s, s]).unwrap();
+        }
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+        cmd_tx.push(RtDspCmd::SetVolume(1.0)).unwrap();
+        let mut buf = [0.0_f32; 512];
+        mixer.fill_output(&mut buf, 2);
+        assert!(buf.iter().all(|&s| s.is_finite() && (-1.0..=1.0).contains(&s)));
+    }
+
+    #[test]
+    fn dsp_10s_synthetic_pcm_throughput_exceeds_50x_realtime() {
+        use std::time::Instant;
+
+        let sr = 48_000u32;
+        let total_frames = (sr as usize) * 10; // 10 seconds of 48 kHz stereo PCM
+        let chunk_frames = 512usize;
+        let (mut a_tx, a_rx) = RingBuffer::<StereoFrame>::new(chunk_frames * 2);
+        let (_b_tx, b_rx) = RingBuffer::<StereoFrame>::new(64);
+        let (mut cmd_tx, cmd_rx) = RingBuffer::<RtDspCmd>::new(16);
+        let tel = Arc::new(RtTelemetry::default());
+        let eq_cfg = EqConfig {
+            enabled: true,
+            bands_db: [4.0, 3.0, 1.5, 0.0, -1.0, 0.5, 2.0, 3.0, 3.5, 2.5],
+            auto_preamp: true,
+            ..Default::default()
+        };
+        let dsp_cfg = DspStudioConfig {
+            speed: 0.85,
+            pitch_semitones: 2.0,
+            tape_linked: false,
+            reverb_wet: 0.35,
+            reverb_room_size: 0.8,
+            ..Default::default()
+        };
+        let mut mixer = DualDeckMixer::with_dsp(a_rx, b_rx, cmd_rx, tel, sr, &eq_cfg, &dsp_cfg);
+        cmd_tx.push(RtDspCmd::SetPlaying(true)).unwrap();
+        cmd_tx.push(RtDspCmd::SetVolume(0.9)).unwrap();
+
+        let mut out = vec![0.0_f32; chunk_frames * 2];
+        let mut frames_done = 0usize;
+        let start = Instant::now();
+        while frames_done < total_frames {
+            let n = chunk_frames.min(total_frames - frames_done);
+            for i in 0..n {
+                let s = ((frames_done + i) as f32 * 0.05).sin() * 0.6;
+                let _ = a_tx.push([s, -s]);
+            }
+            mixer.fill_output(&mut out[..n * 2], 2);
+            frames_done += n;
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        let rt_multiplier = 10.0 / elapsed.max(1e-9);
+        let mode = if cfg!(debug_assertions) { "debug" } else { "release" };
+        println!("[BENCH:{mode}] DSP 10s stereo 48kHz (EQ+Reverb+Pitch+Speed): {elapsed:.4}s ({rt_multiplier:.1}x RT)");
+        assert!(out.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        let min_rt = if cfg!(debug_assertions) { 2.0 } else { 50.0 };
+        assert!(
+            rt_multiplier > min_rt,
+            "expected > {min_rt}x RT DSP throughput ({mode}), got {rt_multiplier:.1}x RT"
         );
     }
 }

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
@@ -46,7 +48,7 @@ impl LyricsService {
             .first()
             .map(|a| a.name.as_str())
             .unwrap_or(&track.artists_display);
-        let dur_sec = (track.duration_ms / 1000) as u64;
+        let dur_sec = track.duration_ms / 1000;
 
         let url = format!(
             "https://lrclib.net/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
@@ -118,23 +120,43 @@ impl LyricsService {
     }
 }
 
+fn line_ts_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]").ok())
+        .as_ref()
+}
+
+fn word_ts_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>").ok())
+        .as_ref()
+}
+
 pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
-    let re = Regex::new(r"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]").expect("valid regex");
-    let word_re = Regex::new(r"<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>").expect("valid regex");
+    let Some(re) = line_ts_regex() else {
+        return Vec::new();
+    };
+    let word_re = word_ts_regex();
     let mut lines = Vec::new();
     for row in raw.lines() {
         let mut last_end = 0usize;
         let mut stamps = Vec::new();
         for cap in re.captures_iter(row) {
+            let Some(full) = cap.get(0) else { continue };
             let m = cap[1].parse::<u64>().unwrap_or(0);
             let s = cap[2].parse::<u64>().unwrap_or(0);
             let frac = cap.get(3).map(|f| f.as_str()).unwrap_or("0");
             let ms = parse_frac_ms(frac);
             stamps.push((m * 60 + s) * 1000 + ms);
-            last_end = cap.get(0).unwrap().end();
+            last_end = full.end();
+        }
+        if stamps.is_empty() {
+            continue;
         }
         let body = row[last_end..].trim();
-        let words = parse_enhanced_words(body, &word_re);
+        let words = word_re
+            .map(|wr| parse_enhanced_words(body, wr))
+            .unwrap_or_default();
         let plain_text = if words.is_empty() {
             body.to_string()
         } else {
@@ -170,7 +192,7 @@ fn parse_enhanced_words(body: &str, word_re: &Regex) -> Vec<LyricWord> {
     }
     let mut words = Vec::with_capacity(matches.len());
     for (i, cap) in matches.iter().enumerate() {
-        let full = cap.get(0).unwrap();
+        let Some(full) = cap.get(0) else { continue };
         let m = cap[1].parse::<u64>().unwrap_or(0);
         let s = cap[2].parse::<u64>().unwrap_or(0);
         let frac = cap.get(3).map(|f| f.as_str()).unwrap_or("0");
@@ -178,8 +200,12 @@ fn parse_enhanced_words(body: &str, word_re: &Regex) -> Vec<LyricWord> {
         let text_start = full.end();
         let text_end = matches
             .get(i + 1)
-            .map(|nc| nc.get(0).unwrap().start())
+            .and_then(|nc| nc.get(0))
+            .map(|m| m.start())
             .unwrap_or(body.len());
+        if text_start > text_end || !body.is_char_boundary(text_start) || !body.is_char_boundary(text_end) {
+            continue;
+        }
         let text = body[text_start..text_end].to_string();
         if !text.is_empty() {
             words.push(LyricWord { time_ms, text });
@@ -211,5 +237,65 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].time_ms, 62_340);
         assert!(lines[0].words.is_empty());
+    }
+
+    #[test]
+    fn parses_multi_timestamp_lines_and_sorts() {
+        let lrc = "[00:10.00][01:20.50]Chorus line\n[00:05.00]Intro";
+        let lines = parse_lrc(lrc);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].time_ms, 5_000);
+        assert_eq!(lines[0].text, "Intro");
+        assert_eq!(lines[1].time_ms, 10_000);
+        assert_eq!(lines[1].text, "Chorus line");
+        assert_eq!(lines[2].time_ms, 80_500);
+        assert_eq!(lines[2].text, "Chorus line");
+    }
+
+    #[test]
+    fn parses_unsorted_lines_chronologically() {
+        let lrc = "[02:00.00]Third\n[00:01.00]First\n[00:45.25]Second";
+        let lines = parse_lrc(lrc);
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), vec!["First", "Second", "Third"]);
+    }
+
+    #[test]
+    fn parses_cjk_and_emoji_lyrics() {
+        let lrc = "[00:03.20]Peace ✌️\n[00:06.40]forget卡点舞 🎵";
+        let lines = parse_lrc(lrc);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Peace ✌️");
+        assert_eq!(lines[1].text, "forget卡点舞 🎵");
+    }
+
+    #[test]
+    fn ignores_malformed_and_metadata_tags() {
+        let lrc = "[ar:Artist]\n[ti:Title]\n[offset:+100]\n[bad:time]Nope\n[00:02.00]Real\n[not a tag]";
+        let lines = parse_lrc(lrc);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Real");
+        assert_eq!(lines[0].time_ms, 2_000);
+    }
+
+    #[test]
+    fn parses_1_2_and_3_digit_fractional_timestamps() {
+        let lrc = "[00:01.5]A\n[00:02.25]B\n[00:03.125]C";
+        let lines = parse_lrc(lrc);
+        assert_eq!(lines[0].time_ms, 1_500);
+        assert_eq!(lines[1].time_ms, 2_250);
+        assert_eq!(lines[2].time_ms, 3_125);
+    }
+
+    #[test]
+    fn timestamp_lookup_accuracy_with_partition_point() {
+        let lrc = "[00:10.00]Line 0\n[00:20.00]Line 1\n[00:30.00]Line 2";
+        let lines = parse_lrc(lrc);
+        let lookup = |pos_ms: u64| lines.partition_point(|l| l.time_ms <= pos_ms).checked_sub(1);
+        assert_eq!(lookup(0), None);
+        assert_eq!(lookup(9_999), None);
+        assert_eq!(lookup(10_000), Some(0));
+        assert_eq!(lookup(19_999), Some(0));
+        assert_eq!(lookup(20_000), Some(1));
+        assert_eq!(lookup(45_000), Some(2));
     }
 }

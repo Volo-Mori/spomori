@@ -674,11 +674,10 @@ pub async fn pull_lan_sync_from_desktop(
 ) -> Result<spomori_core::lan_sync::LanSyncImportReport, IpcError> {
     let payload =
         spomori_core::lan_sync::fetch_from_desktop(&state.runtime.http, &url, &pin).await?;
-    if let Some(ref dc) = payload.sp_dc {
-        if !dc.trim().is_empty() {
+    if let Some(ref dc) = payload.sp_dc
+        && !dc.trim().is_empty() {
             let _ = state.runtime.spotify.auth.set_sp_dc(dc).await;
         }
-    }
     Ok(spomori_core::lan_sync::import_payload(
         &state.runtime.db,
         payload,

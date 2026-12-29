@@ -328,11 +328,10 @@ pub fn parse_playlist(root: &Value, uri: &str) -> (PlaylistSummary, Vec<Track>, 
     let mut tracks = Vec::new();
     if let Some(items) = pv2.pointer("/content/items").and_then(|v| v.as_array()) {
         for item in items {
-            if let Some(node) = item.get("itemV2") {
-                if let Some(t) = parse_track_node(node, None) {
+            if let Some(node) = item.get("itemV2")
+                && let Some(t) = parse_track_node(node, None) {
                     tracks.push(t);
                 }
-            }
         }
     }
 

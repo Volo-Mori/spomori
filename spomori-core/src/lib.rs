@@ -76,6 +76,51 @@ mod http_tls_tests {
     }
 }
 
+fn format_playlist_shelf_subtitle(p: &domain::PlaylistSummary) -> String {
+    if p.track_count > 0 {
+        format!("{} tracks", p.track_count)
+    } else if !p.owner_name.trim().is_empty() {
+        p.owner_name.trim().to_string()
+    } else {
+        "Playlist".into()
+    }
+}
+
+#[cfg(test)]
+mod home_shelf_tests {
+    use super::*;
+
+    fn make_playlist(track_count: u32, owner_name: &str) -> domain::PlaylistSummary {
+        domain::PlaylistSummary {
+            uri: "spotify:playlist:abc".into(),
+            source: "spotify".into(),
+            name: "Unopened Mix".into(),
+            description: String::new(),
+            owner_name: owner_name.into(),
+            artwork_url: None,
+            accent_hex: None,
+            track_count,
+            is_pinned: false,
+        }
+    }
+
+    #[test]
+    fn unopened_playlist_never_emits_zero_tracks_subtitle() {
+        let with_owner = make_playlist(0, "Ashwin");
+        let sub = format_playlist_shelf_subtitle(&with_owner);
+        assert_eq!(sub, "Ashwin");
+        assert!(!sub.contains("0 tracks"));
+
+        let without_owner = make_playlist(0, "   ");
+        let sub_empty = format_playlist_shelf_subtitle(&without_owner);
+        assert_eq!(sub_empty, "Playlist");
+        assert!(!sub_empty.contains("0 tracks"));
+
+        let opened = make_playlist(42, "Ashwin");
+        assert_eq!(format_playlist_shelf_subtitle(&opened), "42 tracks");
+    }
+}
+
 impl SpomoriRuntime {
     pub fn init(
         data_dir: PathBuf,
@@ -143,13 +188,11 @@ impl SpomoriRuntime {
     }
 
     pub async fn get_home_shelves(&self) -> Result<Vec<HomeShelf>, CoreError> {
-        if self.spotify.auth.has_sp_dc() {
-            if let Ok(shelves) = self.spotify.home_shelves().await {
-                if !shelves.is_empty() {
+        if self.spotify.auth.has_sp_dc()
+            && let Ok(shelves) = self.spotify.home_shelves().await
+                && !shelves.is_empty() {
                     return Ok(shelves);
                 }
-            }
-        }
         // Fallback: surface local playlists / recent albums cleanly without requiring login
         let playlists = self.db.read(playlists_repo::list_playlists)?;
         let albums = self.db.read(playlists_repo::list_saved_albums)?;
@@ -161,13 +204,16 @@ impl SpomoriRuntime {
                 items: playlists
                     .into_iter()
                     .take(12)
-                    .map(|p| domain::ShelfItem {
-                        uri: p.uri,
-                        kind: "playlist".into(),
-                        title: p.name,
-                        subtitle: format!("{} tracks", p.track_count),
-                        artwork_url: p.artwork_url,
-                        accent_hex: p.accent_hex,
+                    .map(|p| {
+                        let subtitle = format_playlist_shelf_subtitle(&p);
+                        domain::ShelfItem {
+                            uri: p.uri,
+                            kind: "playlist".into(),
+                            title: p.name,
+                            subtitle,
+                            artwork_url: p.artwork_url,
+                            accent_hex: p.accent_hex,
+                        }
                     })
                     .collect(),
             });
@@ -198,13 +244,11 @@ impl SpomoriRuntime {
         if q.is_empty() {
             return Ok(SearchResults::default());
         }
-        if self.spotify.auth.has_sp_dc() {
-            if let Ok(res) = self.spotify.search(q, limit).await {
-                if !res.tracks.is_empty() || !res.albums.is_empty() {
+        if self.spotify.auth.has_sp_dc()
+            && let Ok(res) = self.spotify.search(q, limit).await
+                && (!res.tracks.is_empty() || !res.albums.is_empty()) {
                     return Ok(res);
                 }
-            }
-        }
         // YouTube Music InnerTube fallback works with zero Spotify session
         match self.ytm.search_catalog(q, limit).await {
             Ok(res) => {
@@ -226,13 +270,11 @@ impl SpomoriRuntime {
     }
 
     pub async fn get_playlist_detail(&self, uri: &str, force_refresh: bool) -> Result<PlaylistSummary, CoreError> {
-        if !force_refresh {
-            if let Some(existing) = self.db.read(|c| playlists_repo::get_playlist_summary(c, uri))? {
-                if existing.source != "spotify" || existing.track_count > 0 {
+        if !force_refresh
+            && let Some(existing) = self.db.read(|c| playlists_repo::get_playlist_summary(c, uri))?
+                && (existing.source != "spotify" || existing.track_count > 0) {
                     return Ok(existing);
                 }
-            }
-        }
         if uri.starts_with("spotify:playlist:") {
             let (summary, _) = self.spotify.get_playlist(uri).await?;
             return Ok(summary);

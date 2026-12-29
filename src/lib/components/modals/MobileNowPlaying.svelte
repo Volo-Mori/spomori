@@ -28,9 +28,11 @@
   $effect(() => {
     const src = track?.artworkUrl;
     if (!open || !src || typeof Image === "undefined") { artAccent = null; return; }
+    let cancelled = false;
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
+      if (cancelled) return;
       try {
         const c = document.createElement("canvas");
         c.width = 8; c.height = 8;
@@ -44,22 +46,31 @@
           const clamp = (v: number) => Math.max(24, Math.min(155, Math.round((v / n) * 0.72)));
           artAccent = `rgb(${clamp(r)}, ${clamp(g)}, ${clamp(b)})`;
         }
-      } catch { artAccent = null; }
+      } catch { if (!cancelled) artAccent = null; }
     };
-    img.onerror = () => (artAccent = null);
+    img.onerror = () => { if (!cancelled) artAccent = null; };
     img.src = src;
+    return () => { cancelled = true; };
   });
 
   $effect(() => {
     const uri = track?.uri;
     if (!open || !uri) return;
+    let cancelled = false;
     lyrics = null;
-    api.getLyrics(uri).then((r) => (lyrics = r)).catch(() => {});
+    api.getLyrics(uri).then((r) => {
+      if (!cancelled) lyrics = r;
+    }).catch(() => {});
+    return () => { cancelled = true; };
   });
 
   $effect(() => {
     if (!open || !queueOpen) return;
-    api.getQueueTracks().then((q) => (queueView = q)).catch(() => {});
+    let cancelled = false;
+    api.getQueueTracks().then((q) => {
+      if (!cancelled) queueView = q;
+    }).catch(() => {});
+    return () => { cancelled = true; };
   });
 
   let upcomingTracks = $derived.by(() => {

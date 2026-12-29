@@ -71,7 +71,7 @@
     >
       <div class="w-6 h-6 rounded-full bg-[#282828] flex items-center justify-center overflow-hidden">
         {#if library.auth.avatarUrl}
-          <img src={library.auth.avatarUrl} alt="" class="w-full h-full object-cover" />
+          <img src={library.auth.avatarUrl} alt="" decoding="async" class="w-full h-full object-cover" />
         {:else}
           <User class="w-3.5 h-3.5 {library.auth.authenticated ? 'text-[#1db954]' : 'text-[#b3b3b3]'}" />
         {/if}

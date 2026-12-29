@@ -38,8 +38,8 @@ impl SpotifyCatalogClient {
 
     pub async fn auth_status_with_profile(&self) -> AuthStatus {
         let mut st = self.auth.status().await;
-        if st.authenticated {
-            if let Ok(v) = self
+        if st.authenticated
+            && let Ok(v) = self
                 .pathfinder
                 .query("profileAttributes", json!({}), true)
                 .await
@@ -57,7 +57,6 @@ impl SpotifyCatalogClient {
                     .and_then(|x| x.as_str())
                     .map(str::to_string);
             }
-        }
         st
     }
 }

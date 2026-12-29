@@ -8,27 +8,14 @@
   import RightDrawer from "./lib/components/layout/RightDrawer.svelte";
   import Sidebar from "./lib/components/layout/Sidebar.svelte";
   import TopBar from "./lib/components/layout/TopBar.svelte";
-  import BookmarksPanel from "./lib/components/modals/BookmarksPanel.svelte";
-  import EqPanel from "./lib/components/modals/EqPanel.svelte";
-  import FixMatchModal from "./lib/components/modals/FixMatchModal.svelte";
-  import ImporterModal from "./lib/components/modals/ImporterModal.svelte";
-  import MobileNowPlaying from "./lib/components/modals/MobileNowPlaying.svelte";
-  import QuickJumpModal from "./lib/components/modals/QuickJumpModal.svelte";
-  import ShortcutsModal from "./lib/components/modals/ShortcutsModal.svelte";
-  import TrackActionSheet from "./lib/components/modals/TrackActionSheet.svelte";
   import { api } from "./lib/ipc";
   import { initLibraryStore, library, syncSpotify } from "./lib/stores/library.svelte";
   import { initPlayerStore, player, sendCmd } from "./lib/stores/player.svelte";
   import { canGoBack, currentRoute, goBack, navigate } from "./lib/stores/router.svelte";
   import { initUiEvents, pushToast, ui } from "./lib/stores/ui.svelte";
-  import AlbumView from "./lib/views/AlbumView.svelte";
-  import ArtistView from "./lib/views/ArtistView.svelte";
   import HomeView from "./lib/views/HomeView.svelte";
-  import MiniPlayer from "./lib/views/MiniPlayer.svelte";
-  import MobileLibraryView from "./lib/views/MobileLibraryView.svelte";
   import PlaylistView from "./lib/views/PlaylistView.svelte";
   import SearchView from "./lib/views/SearchView.svelte";
-  import SettingsView from "./lib/views/SettingsView.svelte";
 
   const isMiniWindow =
     typeof window !== "undefined" &&
@@ -196,7 +183,9 @@
 </script>
 
 {#if isMiniWindow}
-  <MiniPlayer />
+  {#await import("./lib/views/MiniPlayer.svelte") then M}
+    <M.default />
+  {/await}
 {:else}
 <div class="h-screen w-screen bg-black text-white flex flex-col overflow-hidden" style="padding-top: max(env(safe-area-inset-top), var(--safe-top, 0px));">
   <!-- Main Three-Pane Workspace -->
@@ -248,13 +237,19 @@
             </div>
           </div>
         {:else if route.view === "library"}
-          <MobileLibraryView />
+          {#await import("./lib/views/MobileLibraryView.svelte") then M}
+            <M.default />
+          {/await}
         {:else if route.view === "playlist"}
           <PlaylistView uri={route.uri} />
         {:else if route.view === "album"}
-          <AlbumView uri={route.uri} />
+          {#await import("./lib/views/AlbumView.svelte") then M}
+            <M.default uri={route.uri} />
+          {/await}
         {:else if route.view === "artist"}
-          <ArtistView uri={route.uri} />
+          {#await import("./lib/views/ArtistView.svelte") then M}
+            <M.default uri={route.uri} />
+          {/await}
         {:else if route.view === "wrapped"}
           <div class="h-full overflow-y-auto">
             {#await import("./lib/views/WrappedView.svelte") then M}
@@ -262,7 +257,9 @@
             {/await}
           </div>
         {:else if route.view === "settings"}
-          <SettingsView />
+          {#await import("./lib/views/SettingsView.svelte") then M}
+            <M.default />
+          {/await}
         {/if}
       </div>
     </main>
@@ -322,23 +319,55 @@
   </div>
 
   <!-- Modals & Toasts -->
-  <QuickJumpModal />
-  <FixMatchModal />
-  <ImporterModal />
-  <EqPanel />
+  {#if ui.quickJumpOpen}
+    {#await import("./lib/components/modals/QuickJumpModal.svelte") then M}
+      <M.default />
+    {/await}
+  {/if}
+  {#if ui.fixMatchTrack}
+    {#await import("./lib/components/modals/FixMatchModal.svelte") then M}
+      <M.default />
+    {/await}
+  {/if}
+  {#if ui.importerOpen}
+    {#await import("./lib/components/modals/ImporterModal.svelte") then M}
+      <M.default />
+    {/await}
+  {/if}
+  {#if ui.eqOpen}
+    {#await import("./lib/components/modals/EqPanel.svelte") then M}
+      <M.default />
+    {/await}
+  {/if}
   {#if cinemaOpen}
     {#await import("./lib/components/modals/CinemaOverlay.svelte") then M}
       <M.default open={cinemaOpen} onclose={() => (cinemaOpen = false)} />
     {/await}
   {/if}
-  <MobileNowPlaying
-    open={mobilePlayerOpen}
-    onclose={() => (mobilePlayerOpen = false)}
-    onopenCinema={() => (cinemaOpen = true)}
-  />
-  <BookmarksPanel open={bookmarksOpen} onclose={() => (bookmarksOpen = false)} />
-  <ShortcutsModal open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
-  <TrackActionSheet />
+  {#if mobilePlayerOpen}
+    {#await import("./lib/components/modals/MobileNowPlaying.svelte") then M}
+      <M.default
+        open={mobilePlayerOpen}
+        onclose={() => (mobilePlayerOpen = false)}
+        onopenCinema={() => (cinemaOpen = true)}
+      />
+    {/await}
+  {/if}
+  {#if bookmarksOpen}
+    {#await import("./lib/components/modals/BookmarksPanel.svelte") then M}
+      <M.default open={bookmarksOpen} onclose={() => (bookmarksOpen = false)} />
+    {/await}
+  {/if}
+  {#if shortcutsOpen}
+    {#await import("./lib/components/modals/ShortcutsModal.svelte") then M}
+      <M.default open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
+    {/await}
+  {/if}
+  {#if ui.actionSheetTrack}
+    {#await import("./lib/components/modals/TrackActionSheet.svelte") then M}
+      <M.default />
+    {/await}
+  {/if}
   <ToastHost />
 </div>
 {/if}

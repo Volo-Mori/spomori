@@ -40,17 +40,14 @@ impl RepeatMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Default)]
 pub enum SleepTimerMode {
+    #[default]
     Off,
     Minutes { minutes: u32 },
     EndOfTrack,
 }
 
-impl Default for SleepTimerMode {
-    fn default() -> Self {
-        Self::Off
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

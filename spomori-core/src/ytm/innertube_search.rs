@@ -39,11 +39,10 @@ impl InnerTubeSearchClient {
             return Ok(Vec::new());
         }
         // 1. Try YouTube Music WEB_REMIX (returns clean songs with artwork, artists, duration)
-        if let Ok(tracks) = self.search_ytm_web_remix(q, limit).await {
-            if !tracks.is_empty() {
+        if let Ok(tracks) = self.search_ytm_web_remix(q, limit).await
+            && !tracks.is_empty() {
                 return Ok(tracks);
             }
-        }
         // 2. Fallback to standard YouTube InnerTube search
         self.search_youtube_web(q, limit).await
     }
@@ -202,11 +201,10 @@ pub fn parse_ytm_search_response(val: &Value, limit: usize) -> Vec<Track> {
                 }
             }
             for item in arr {
-                if let Some(txt) = item.get("text").and_then(|v| v.as_str()) {
-                    if let Some(d) = parse_duration_ms(txt) {
+                if let Some(txt) = item.get("text").and_then(|v| v.as_str())
+                    && let Some(d) = parse_duration_ms(txt) {
                         duration_ms = d;
                     }
-                }
             }
         }
 

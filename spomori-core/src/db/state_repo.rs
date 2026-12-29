@@ -186,7 +186,9 @@ pub fn update_play_history(
 
 // --- Lyrics Cache ---
 
-pub fn get_cached_lyrics(conn: &Connection, track_uri: &str) -> Result<Option<(Option<String>, Option<String>, bool)>, CoreError> {
+pub type CachedLyricsRow = (Option<String>, Option<String>, bool);
+
+pub fn get_cached_lyrics(conn: &Connection, track_uri: &str) -> Result<Option<CachedLyricsRow>, CoreError> {
     Ok(conn
         .query_row(
             "SELECT synced_lrc, plain_lyrics, instrumental FROM lyrics_cache WHERE track_uri = ?1",

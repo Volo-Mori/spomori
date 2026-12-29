@@ -16,6 +16,7 @@ pub struct CacheBlobRow {
     pub file_path: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn put_blob(
     conn: &Connection,
     cache_key: &str,

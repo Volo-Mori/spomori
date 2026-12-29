@@ -150,16 +150,31 @@ struct AdaptiveFormat {
 }
 
 /// Extracts a quoted JSON string field like `"VISITOR_DATA":"..."` without pulling in regex.
+/// Handles escaped quotes (`\"`) and backslashes (`\\`) inside the value.
 fn extract_json_str_field(html: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\":\"");
     let start = html.find(&needle)? + needle.len();
     let rest = &html[start..];
-    let end = rest.find('"')?;
-    let val = &rest[..end];
-    if val.is_empty() {
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    let mut closed = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            {
+                let esc = chars.next()?;
+                out.push(esc)
+            }
+        } else if ch == '"' {
+            closed = true;
+            break;
+        } else {
+            out.push(ch);
+        }
+    }
+    if !closed || out.is_empty() {
         None
     } else {
-        Some(val.to_string())
+        Some(out)
     }
 }
 
@@ -182,8 +197,11 @@ impl InnerTubeFastResolver {
     pub fn new() -> Self {
         let http = crate::http_client_builder()
             .gzip(true)
+            .tcp_nodelay(true)
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))
+            .http2_adaptive_window(true)
+            .http2_keep_alive_while_idle(true)
             .timeout(Duration::from_secs(6))
             .build()
             .unwrap_or_else(|_| Client::new());
@@ -207,11 +225,10 @@ impl InnerTubeFastResolver {
     async fn get_visitor_session(&self, video_id: &str, force_refresh: bool) -> Option<VisitorSession> {
         if !force_refresh {
             let guard = self.visitor.read().await;
-            if let Some(ref sess) = *guard {
-                if sess.fetched_at.elapsed() < VISITOR_TTL {
+            if let Some(ref sess) = *guard
+                && sess.fetched_at.elapsed() < VISITOR_TTL {
                     return Some(sess.clone());
                 }
-            }
         }
 
         // Fetch visitorData + apiKey from watch page (gives full PoToken-free VISIONOS access)
@@ -322,8 +339,8 @@ impl InnerTubeFastResolver {
                         profile.name
                     );
                     last_err = format!("{}: {err_msg}", profile.name);
-                    if refresh_visitor {
-                        if let Some(fresh) = self.get_visitor_session(video_id, true).await {
+                    if refresh_visitor
+                        && let Some(fresh) = self.get_visitor_session(video_id, true).await {
                             session = Some(fresh.clone());
                             if let Ok(stream) = self
                                 .try_profile(profile, video_id, prefer_opus, Some(&fresh))
@@ -332,12 +349,10 @@ impl InnerTubeFastResolver {
                                 return Ok(stream);
                             }
                         }
-                    }
-                    if should_cooldown {
-                        if let Ok(mut g) = self.cooldowns.lock() {
+                    if should_cooldown
+                        && let Ok(mut g) = self.cooldowns.lock() {
                             g[idx] = Some(Instant::now() + COOLDOWN_DURATION);
                         }
-                    }
                 }
             }
         }
@@ -580,5 +595,79 @@ mod tests {
             Some("AIzaSyTestKey")
         );
         assert_eq!(extract_json_str_field(sample, "MISSING"), None);
+    }
+
+    #[test]
+    fn extract_json_str_field_handles_empty_unterminated_and_escaped_quotes() {
+        assert_eq!(extract_json_str_field(r#"{"K":""}"#, "K"), None);
+        assert_eq!(extract_json_str_field(r#"{"K":"abc"#, "K"), None);
+        assert_eq!(
+            extract_json_str_field(r#"{"K":"a\"b\\c"}"#, "K").as_deref(),
+            Some(r#"a"b\c"#)
+        );
+    }
+
+    #[test]
+    fn user_agent_unknown_backend_falls_back_to_visionos() {
+        assert_eq!(user_agent_for_backend("UNKNOWN_CLIENT"), VISIONOS_UA);
+        assert_eq!(user_agent_for_backend(""), VISIONOS_UA);
+    }
+
+    #[test]
+    fn pick_best_audio_format_ranks_bitrate_missing_length_and_fallback_expire() {
+        let formats = vec![
+            AdaptiveFormat {
+                itag: Some(250),
+                url: Some("https://rr1.googlevideo.com/videoplayback?mime=audio".into()),
+                mime_type: Some("audio/webm; codecs=\"opus\"".into()),
+                bitrate: Some(70_000),
+                content_length: None,
+                loudness_db: None,
+            },
+            AdaptiveFormat {
+                itag: Some(251),
+                url: Some("https://rr1.googlevideo.com/videoplayback?mime=audio".into()),
+                mime_type: Some("audio/webm; codecs=\"opus\"".into()),
+                bitrate: Some(160_000),
+                content_length: None, // missing contentLength allowed
+                loudness_db: Some(-10.0),
+            },
+            AdaptiveFormat {
+                itag: Some(18),
+                url: Some("https://rr1.googlevideo.com/videoplayback?mime=video".into()),
+                mime_type: Some("video/mp4".into()),
+                bitrate: Some(900_000),
+                content_length: Some("5000000".into()),
+                loudness_db: None,
+            },
+            AdaptiveFormat {
+                itag: Some(999),
+                url: Some("ftp://invalid.example/audio".into()),
+                mime_type: Some("audio/webm".into()),
+                bitrate: Some(999_000),
+                content_length: Some("5000000".into()),
+                loudness_db: None,
+            },
+        ];
+
+        let before_ms = chrono::Utc::now().timestamp_millis();
+        let best = pick_best_audio_format(&formats, "vid-no-exp", true).unwrap();
+        assert_eq!(best.itag, Some(251));
+        assert_eq!(best.bitrate_kbps, 160);
+        assert_eq!(best.content_length, None);
+        // Fallback expire is ~5 hours in the future
+        assert!(best.expires_at_unix_ms >= before_ms + 4 * 3600 * 1000);
+        assert!(pick_best_audio_format(&[], "empty", true).is_none());
+    }
+
+    #[test]
+    fn fast_resolver_initializes_and_resets_cooldowns() {
+        let resolver = InnerTubeFastResolver::new();
+        if let Ok(mut g) = resolver.cooldowns.lock() {
+            g[0] = Some(Instant::now() + Duration::from_secs(60));
+        }
+        resolver.reset_cooldowns();
+        let g = resolver.cooldowns.lock().unwrap();
+        assert!(g.iter().all(|c| c.is_none()));
     }
 }

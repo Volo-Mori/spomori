@@ -459,11 +459,10 @@ impl PlaybackEngine {
                 {
                     let mut st = self.state.lock().unwrap();
                     st.snapshot.loop_a_ms = ms;
-                    if let (Some(a), Some(b)) = (st.snapshot.loop_a_ms, st.snapshot.loop_b_ms) {
-                        if b <= a {
+                    if let (Some(a), Some(b)) = (st.snapshot.loop_a_ms, st.snapshot.loop_b_ms)
+                        && b <= a {
                             st.snapshot.loop_b_ms = None;
                         }
-                    }
                 }
                 self.cancel_standby();
                 self.emit_state();
@@ -989,8 +988,8 @@ impl PlaybackEngine {
             };
 
             // SponsorBlock music_offtopic lookup (non-blocking, SQLite cached)
-            if sb_enabled && !is_local {
-                if let Some(vid) = video_id.clone().or_else(|| track.matched_video_id.clone()) {
+            if sb_enabled && !is_local
+                && let Some(vid) = video_id.clone().or_else(|| track.matched_video_id.clone()) {
                     let eng_sb = engine.clone();
                     let cancel_sb = cancel.clone();
                     engine.rt.spawn(async move {
@@ -1011,7 +1010,6 @@ impl PlaybackEngine {
                         }
                     });
                 }
-            }
 
             let sink = match engine.ensure_sink() {
                 Ok(s) => s,
@@ -1069,10 +1067,10 @@ impl PlaybackEngine {
                         if eng_la.db.read(|c| extras_repo::is_track_banned(c, &nt)).unwrap_or(false) {
                             continue;
                         }
-                        if eng_la.cache.lookup_audio_file(&nt.uri).ok().flatten().is_none() {
-                            if let Ok(m) = eng_la.matcher.resolve_or_match(&nt).await {
-                                if let Ok(stream) = eng_la.ytm.resolve_stream(&m.ytm_video_id, prefer_opus).await {
-                                    if idx == 0 {
+                        if eng_la.cache.lookup_audio_file(&nt.uri).ok().flatten().is_none()
+                            && let Ok(m) = eng_la.matcher.resolve_or_match(&nt).await
+                                && let Ok(stream) = eng_la.ytm.resolve_stream(&m.ytm_video_id, prefer_opus).await
+                                    && idx == 0 {
                                         let _ = prewarm_first_bytes(
                                             &nt.uri,
                                             &stream,
@@ -1081,9 +1079,6 @@ impl PlaybackEngine {
                                         )
                                         .await;
                                     }
-                                }
-                            }
-                        }
                     }
                 }
             });
@@ -1271,11 +1266,10 @@ impl PlaybackEngine {
                     st.snapshot.buffered_ms = decoded_ms;
 
                     // Accumulate real active playback time (excludes pause & large seeks)
-                    if let Some(prev) = st.active_last_tick_pos_ms {
-                        if pos_ms > prev && (pos_ms - prev) <= 2_000 {
+                    if let Some(prev) = st.active_last_tick_pos_ms
+                        && pos_ms > prev && (pos_ms - prev) <= 2_000 {
                             st.active_listened_ms += pos_ms - prev;
                         }
-                    }
                     st.active_last_tick_pos_ms = Some(pos_ms);
                     let flush_due = st.active_play_id.is_some()
                         && st.active_listened_ms >= st.active_last_flush_ms + 15_000;

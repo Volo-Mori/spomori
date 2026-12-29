@@ -218,12 +218,11 @@ impl PlayQueue {
                 // Start a fresh Fisher-Yates cycle with zero immediate repeat of the song that just ended
                 let last_uid = self.played_history.last().map(|e| e.uid.clone());
                 Self::fisher_yates(&mut self.entries);
-                if let Some(uid) = last_uid {
-                    if self.entries[0].uid == uid {
+                if let Some(uid) = last_uid
+                    && self.entries[0].uid == uid {
                         let len = self.entries.len();
                         self.entries.swap(0, len - 1);
                     }
-                }
             }
             self.current_index = 0;
             self.save_active_to_workspace();
@@ -237,13 +236,12 @@ impl PlayQueue {
             return None;
         }
         // Always return to the exact previous played song in history when available
-        if let Some(prev) = self.played_history.pop() {
-            if let Some(idx) = self.entries.iter().position(|e| e.uid == prev.uid) {
+        if let Some(prev) = self.played_history.pop()
+            && let Some(idx) = self.entries.iter().position(|e| e.uid == prev.uid) {
                 self.current_index = idx;
                 self.save_active_to_workspace();
                 return Some(prev.track_uri);
             }
-        }
         if self.current_index > 0 {
             self.current_index -= 1;
         } else if self.repeat_mode == RepeatMode::All {
@@ -270,11 +268,10 @@ impl PlayQueue {
             }
         } else if !self.original_order.is_empty() {
             self.entries = self.original_order.clone();
-            if let Some(uid) = current_uid {
-                if let Some(idx) = self.entries.iter().position(|e| e.uid == uid) {
+            if let Some(uid) = current_uid
+                && let Some(idx) = self.entries.iter().position(|e| e.uid == uid) {
                     self.current_index = idx;
                 }
-            }
         }
         self.save_active_to_workspace();
     }
@@ -379,5 +376,98 @@ mod tests {
         assert!(q.delete_workspace(&q2));
         assert_eq!(q.active_id, "default");
         assert_eq!(q.list_workspaces().len(), 1);
+    }
+
+    #[test]
+    fn queue_enqueue_next_and_end_order() {
+        let mut q = PlayQueue::default();
+        q.set_context(None, vec!["t:1".into(), "t:2".into(), "t:3".into()], 0);
+        q.enqueue_next("t:next".into());
+        q.enqueue_end("t:end".into());
+
+        assert_eq!(q.current().unwrap().track_uri, "t:1");
+        assert_eq!(q.advance().as_deref(), Some("t:next"));
+        assert!(q.current().unwrap().is_user_queued);
+        assert_eq!(q.advance().as_deref(), Some("t:2"));
+        assert_eq!(q.advance().as_deref(), Some("t:3"));
+        assert_eq!(q.advance().as_deref(), Some("t:end"));
+        assert_eq!(q.advance(), None);
+    }
+
+    #[test]
+    fn queue_repeat_one_and_repeat_all_behavior() {
+        let mut q = PlayQueue::default();
+        q.set_context(None, vec!["t:1".into(), "t:2".into()], 0);
+
+        q.repeat_mode = RepeatMode::One;
+        assert_eq!(q.advance().as_deref(), Some("t:1"));
+        assert_eq!(q.advance().as_deref(), Some("t:1"));
+
+        q.repeat_mode = RepeatMode::All;
+        assert_eq!(q.advance().as_deref(), Some("t:2"));
+        assert_eq!(q.advance().as_deref(), Some("t:1"));
+        assert_eq!(q.lookahead(2), vec!["t:2".to_string(), "t:1".to_string()]);
+    }
+
+    #[test]
+    fn queue_remove_and_reorder_update_current_index() {
+        let mut q = PlayQueue::default();
+        q.set_context(None, vec!["t:0".into(), "t:1".into(), "t:2".into(), "t:3".into()], 2);
+        let cur_uid = q.current().unwrap().uid.clone();
+        let uid0 = q.entries[0].uid.clone();
+
+        q.remove_by_uid(&uid0);
+        assert_eq!(q.current().unwrap().uid, cur_uid);
+        assert_eq!(q.current_index, 1);
+
+        q.reorder(1, 0);
+        assert_eq!(q.current().unwrap().uid, cur_uid);
+        assert_eq!(q.current_index, 0);
+    }
+
+    #[test]
+    fn queue_ban_trashbin_filtering_with_db() {
+        use crate::db::{extras_repo, Database};
+        use crate::domain::{ArtistRef, Track};
+
+        let db = Database::open_in_memory().unwrap();
+        let make = |id: &str, artist: &str| Track {
+            uri: format!("spotify:track:{id}"),
+            source: "spotify".into(),
+            source_id: id.into(),
+            title: id.into(),
+            artists: vec![ArtistRef { uri: format!("spotify:artist:{artist}"), name: artist.into() }],
+            artists_display: artist.into(),
+            album_uri: None,
+            album_name: String::new(),
+            track_number: None,
+            disc_number: None,
+            duration_ms: 180_000,
+            isrc: None,
+            explicit: false,
+            artwork_url: None,
+            accent_hex: None,
+            loudness_lufs: None,
+            replaygain_db: None,
+            is_liked: false,
+            is_pinned_audio: false,
+            matched_video_id: None,
+        };
+        let t1 = make("1", "Good");
+        let t2 = make("2", "BannedArtist");
+        let t3 = make("3", "AlsoGood");
+        db.write(|c| extras_repo::ban_item(c, "artist", "BannedArtist", "BannedArtist")).unwrap();
+
+        let allowed: Vec<String> = [&t1, &t2, &t3]
+            .into_iter()
+            .filter(|t| !db.read(|c| extras_repo::is_track_banned(c, t)).unwrap_or(false))
+            .map(|t| t.uri.clone())
+            .collect();
+
+        let mut q = PlayQueue::default();
+        q.set_context(None, allowed, 0);
+        assert_eq!(q.entries.len(), 2);
+        assert_eq!(q.current().unwrap().track_uri, t1.uri);
+        assert_eq!(q.advance().as_deref(), Some(t3.uri.as_str()));
     }
 }

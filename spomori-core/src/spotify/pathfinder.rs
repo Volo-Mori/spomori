@@ -194,11 +194,10 @@ impl PathfinderClient {
     pub async fn heal_hashes(&self) -> Result<usize, CoreError> {
         {
             let mut last = self.last_heal_at.lock().await;
-            if let Some(t) = *last {
-                if t.elapsed() < Duration::from_secs(60) {
+            if let Some(t) = *last
+                && t.elapsed() < Duration::from_secs(60) {
                     return Ok(0);
                 }
-            }
             *last = Some(Instant::now());
         }
 
@@ -226,13 +225,12 @@ impl PathfinderClient {
 
         let mut found = HashMap::new();
         for url in bundle_urls {
-            if let Ok(resp) = self.http.get(&url).header("User-Agent", USER_AGENT).send().await {
-                if let Ok(js) = resp.text().await {
+            if let Ok(resp) = self.http.get(&url).header("User-Agent", USER_AGENT).send().await
+                && let Ok(js) = resp.text().await {
                     for cap in hash_re.captures_iter(&js) {
                         found.insert(cap[1].to_string(), cap[2].to_string());
                     }
                 }
-            }
         }
         if found.is_empty() {
             return Ok(0);

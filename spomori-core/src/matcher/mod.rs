@@ -101,14 +101,14 @@ impl SmartMatcher {
         }
 
         // 3. ISRC-first query when available
-        if let Some(isrc) = track.isrc.as_deref().filter(|s| !s.is_empty()) {
-            if let Ok(mut cands) = self.resolver.search_candidates(isrc, 5).await {
+        if let Some(isrc) = track.isrc.as_deref().filter(|s| !s.is_empty())
+            && let Ok(mut cands) = self.resolver.search_candidates(isrc, 5).await {
                 for c in &mut cands {
                     Self::score_candidate(track, c);
                 }
                 cands.sort_by(|a, b| b.score.total_cmp(&a.score));
-                if let Some(best) = cands.first() {
-                    if best.duration_delta_ms.unsigned_abs() <= 4_500 && best.score >= 0.45 {
+                if let Some(best) = cands.first()
+                    && best.duration_delta_ms.unsigned_abs() <= 4_500 && best.score >= 0.45 {
                         let m = TrackMatch {
                             track_uri: track.uri.clone(),
                             ytm_video_id: best.video_id.clone(),
@@ -124,9 +124,7 @@ impl SmartMatcher {
                         self.db.write(|conn| matches_repo::upsert_match(conn, &m))?;
                         return Ok(m);
                     }
-                }
             }
-        }
 
         // 4. Scored metadata + ATV query
         let primary_artist = track

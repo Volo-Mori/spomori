@@ -137,16 +137,15 @@ pub fn spawn_event_bridge(
                                 if settings.listenbrainz_enabled || settings.lastfm_enabled {
                                     tauri::async_runtime::spawn(async move {
                                         let now_unix = spomori_core::db::now_sec();
-                                        if settings.listenbrainz_enabled {
-                                            if let Ok(Some(tok)) = store.get_secret("listenbrainz_token") {
+                                        if settings.listenbrainz_enabled
+                                            && let Ok(Some(tok)) = store.get_secret("listenbrainz_token") {
                                                 let _ = scrobble::scrobble_listenbrainz(
                                                     &http, &tok, &artist, &title, &album, now_unix,
                                                 )
                                                 .await;
                                             }
-                                        }
-                                        if settings.lastfm_enabled {
-                                            if let (Ok(Some(k)), Ok(Some(s)), Ok(Some(sk))) = (
+                                        if settings.lastfm_enabled
+                                            && let (Ok(Some(k)), Ok(Some(s)), Ok(Some(sk))) = (
                                                 store.get_secret("lastfm_api_key"),
                                                 store.get_secret("lastfm_api_secret"),
                                                 store.get_secret("lastfm_session_key"),
@@ -156,7 +155,6 @@ pub fn spawn_event_bridge(
                                                 )
                                                 .await;
                                             }
-                                        }
                                     });
                                 }
                             }
@@ -320,12 +318,12 @@ pub async fn open_ephemeral_spotify_login(
             break;
         }
         // Check if init script captured a live /api/token payload
-        if captured_tok.is_none() {
-            if let Ok(title) = wv.title() {
-                if let Some(b64) = title.strip_prefix("SPOMORI_TOK:") {
-                    if let Ok(decoded) = base64_decode_simple(b64) {
-                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&decoded) {
-                            if let (Some(tok), Some(exp)) = (
+        if captured_tok.is_none()
+            && let Ok(title) = wv.title()
+                && let Some(b64) = title.strip_prefix("SPOMORI_TOK:")
+                    && let Ok(decoded) = base64_decode_simple(b64)
+                        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&decoded)
+                            && let (Some(tok), Some(exp)) = (
                                 v.get("accessToken").and_then(|x| x.as_str()),
                                 v.get("expiresAt").and_then(|x| x.as_i64()),
                             ) {
@@ -335,25 +333,20 @@ pub async fn open_ephemeral_spotify_login(
                                     .map(str::to_string);
                                 captured_tok = Some((tok.to_string(), cid, exp));
                             }
-                        }
-                    }
-                }
-            }
-        }
         let open_url: tauri::Url = "https://open.spotify.com/".parse().unwrap();
-        if let Ok(cookies) = wv.cookies_for_url(open_url) {
-            if let Some(dc) = cookies.iter().find(|c| c.name() == "sp_dc") {
+        if let Ok(cookies) = wv.cookies_for_url(open_url)
+            && let Some(dc) = cookies.iter().find(|c| c.name() == "sp_dc") {
                 let val = dc.value().to_string();
                 if val.len() >= 16 {
                     captured = Some(val);
                     // Wait briefly for /api/token response capture if not yet seen
                     if captured_tok.is_none() {
                         tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-                        if let Ok(title) = wv.title() {
-                            if let Some(b64) = title.strip_prefix("SPOMORI_TOK:") {
-                                if let Ok(decoded) = base64_decode_simple(b64) {
-                                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&decoded) {
-                                        if let (Some(tok), Some(exp)) = (
+                        if let Ok(title) = wv.title()
+                            && let Some(b64) = title.strip_prefix("SPOMORI_TOK:")
+                                && let Ok(decoded) = base64_decode_simple(b64)
+                                    && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&decoded)
+                                        && let (Some(tok), Some(exp)) = (
                                             v.get("accessToken").and_then(|x| x.as_str()),
                                             v.get("expiresAt").and_then(|x| x.as_i64()),
                                         ) {
@@ -363,15 +356,10 @@ pub async fn open_ephemeral_spotify_login(
                                                 .map(str::to_string);
                                             captured_tok = Some((tok.to_string(), cid, exp));
                                         }
-                                    }
-                                }
-                            }
-                        }
                     }
                     break;
                 }
             }
-        }
     }
 
     // Destroy child WebView immediately & wipe temp profile so 0 extra RAM lingers

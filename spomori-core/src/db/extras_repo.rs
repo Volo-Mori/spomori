@@ -397,11 +397,10 @@ pub fn get_wrapped_stats(conn: &Connection, range: &str) -> Result<WrappedStats,
     let today = Local::now().date_naive();
     let mut streak = 0u32;
     let mut cursor = today;
-    if !active_days.contains(&(cursor.year(), cursor.ordinal())) {
-        if let Some(yest) = cursor.pred_opt() {
+    if !active_days.contains(&(cursor.year(), cursor.ordinal()))
+        && let Some(yest) = cursor.pred_opt() {
             cursor = yest;
         }
-    }
     while active_days.contains(&(cursor.year(), cursor.ordinal())) {
         streak += 1;
         match cursor.pred_opt() {
@@ -436,7 +435,7 @@ pub fn get_wrapped_stats(conn: &Connection, range: &str) -> Result<WrappedStats,
             listened_ms: a.ms,
         })
         .collect();
-    most_skipped.sort_by(|a, b| b.play_count.cmp(&a.play_count));
+    most_skipped.sort_by_key(|a| std::cmp::Reverse(a.play_count));
     most_skipped.truncate(10);
 
     let mut top_artists: Vec<WrappedTopArtist> = artist_map
@@ -575,5 +574,164 @@ mod tests {
         assert_eq!(stats.top_tracks[0].title, "Song A");
         assert_eq!(stats.most_skipped.len(), 1);
         assert!(stats.current_streak_days >= 1);
+    }
+
+    #[test]
+    fn playlist_crud_dedupe_unicode_emoji_cjk() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:u1", "Peace ✌️", "Artist 🎵");
+        let t2 = sample_track("spotify:track:u2", "forget卡点舞", "中文歌手");
+        let t3 = sample_track("spotify:track:u3", "death bed (coffee for your head)", "Powfu");
+        let t4 = sample_track("spotify:track:u4", "death bed (coffee for your head) (Remastered)", "Powfu");
+
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            tracks_repo::upsert_track(c, &t3)?;
+            tracks_repo::upsert_track(c, &t4)?;
+            playlists_repo::upsert_playlist(
+                c,
+                &PlaylistSummary {
+                    uri: "local:playlist:uni".into(),
+                    source: "local".into(),
+                    name: "Peace ✌️ & 卡点舞".into(),
+                    description: String::new(),
+                    owner_name: "Ashwin".into(),
+                    artwork_url: None,
+                    accent_hex: None,
+                    track_count: 0,
+                    is_pinned: false,
+                },
+                None,
+            )?;
+            playlists_repo::append_playlist_items(
+                c,
+                "local:playlist:uni",
+                &[
+                    t1.uri.clone(),
+                    t2.uri.clone(),
+                    t3.uri.clone(),
+                    t1.uri.clone(),
+                    t4.uri.clone(),
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let sum = db.read(|c| playlists_repo::get_playlist_summary(c, "local:playlist:uni")).unwrap().unwrap();
+        assert_eq!(sum.name, "Peace ✌️ & 卡点舞");
+        assert_eq!(sum.track_count, 5);
+
+        let report = db.write(|c| dedupe_playlist(c, "local:playlist:uni")).unwrap();
+        assert_eq!(report.removed_count, 2);
+        assert_eq!(report.remaining_count, 3);
+
+        let uris = db.read(|c| playlists_repo::get_playlist_track_uris(c, "local:playlist:uni")).unwrap();
+        assert_eq!(uris, vec![t1.uri, t2.uri, t3.uri]);
+    }
+
+    #[test]
+    fn wrapped_analytics_accuracy_across_7d_30d_all() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:w1", "Recent", "A1");
+        let t2 = sample_track("spotify:track:w2", "MonthOld", "A2");
+        let t3 = sample_track("spotify:track:w3", "Ancient", "A3");
+        let now = crate::db::now_ms();
+
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            tracks_repo::upsert_track(c, &t3)?;
+            c.execute(
+                "INSERT INTO play_history (track_uri, played_at, listened_ms, completed) VALUES (?1, ?2, 120000, 1)",
+                params![t1.uri, now - 2 * 86_400_000],
+            )?;
+            c.execute(
+                "INSERT INTO play_history (track_uri, played_at, listened_ms, completed) VALUES (?1, ?2, 180000, 1)",
+                params![t2.uri, now - 15 * 86_400_000],
+            )?;
+            c.execute(
+                "INSERT INTO play_history (track_uri, played_at, listened_ms, completed) VALUES (?1, ?2, 240000, 1)",
+                params![t3.uri, now - 60 * 86_400_000],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let s7 = db.read(|c| get_wrapped_stats(c, "7d")).unwrap();
+        assert_eq!(s7.total_plays, 1);
+        assert_eq!(s7.total_minutes, 2);
+
+        let s30 = db.read(|c| get_wrapped_stats(c, "30d")).unwrap();
+        assert_eq!(s30.total_plays, 2);
+        assert_eq!(s30.total_minutes, 5);
+
+        let sall = db.read(|c| get_wrapped_stats(c, "all")).unwrap();
+        assert_eq!(sall.total_plays, 3);
+        assert_eq!(sall.total_minutes, 9);
+    }
+
+    #[test]
+    fn cache_cap_lru_eviction_protects_pinned_tracks() {
+        use crate::db::cache_repo;
+
+        let db = Database::open_in_memory().unwrap();
+        db.write(|c| {
+            cache_repo::put_blob(c, "audio:pinned", "audio", "audio/webm", 500, true, None, Some("/tmp/p.webm"))?;
+            c.execute("UPDATE cache_blobs SET last_accessed_at = 100 WHERE cache_key = 'audio:pinned'", [])?;
+            cache_repo::put_blob(c, "audio:old", "audio", "audio/webm", 400, false, None, Some("/tmp/old.webm"))?;
+            c.execute("UPDATE cache_blobs SET last_accessed_at = 200 WHERE cache_key = 'audio:old'", [])?;
+            cache_repo::put_blob(c, "audio:new", "audio", "audio/webm", 400, false, None, Some("/tmp/new.webm"))?;
+            c.execute("UPDATE cache_blobs SET last_accessed_at = 300 WHERE cache_key = 'audio:new'", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Total is 1300 bytes; budget 900 bytes must evict oldest UNPINNED ("audio:old"), never "audio:pinned"
+        let evicted = db.write(|c| cache_repo::evict_lru(c, 900)).unwrap();
+        assert_eq!(evicted, vec!["/tmp/old.webm"]);
+
+        assert!(db.read(|c| cache_repo::get_blob(c, "audio:pinned")).unwrap().is_some());
+        assert!(db.read(|c| cache_repo::get_blob(c, "audio:old")).unwrap().is_none());
+        assert!(db.read(|c| cache_repo::get_blob(c, "audio:new")).unwrap().is_some());
+    }
+
+    #[test]
+    fn playlist_remove_compacts_positions_and_updates_count() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:p1", "One", "A");
+        let t2 = sample_track("spotify:track:p2", "Two", "B");
+        let t3 = sample_track("spotify:track:p3", "Three", "C");
+
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            tracks_repo::upsert_track(c, &t3)?;
+            playlists_repo::upsert_playlist(
+                c,
+                &PlaylistSummary {
+                    uri: "local:playlist:rm".into(),
+                    source: "local".into(),
+                    name: "RM".into(),
+                    description: String::new(),
+                    owner_name: "Me".into(),
+                    artwork_url: None,
+                    accent_hex: None,
+                    track_count: 0,
+                    is_pinned: false,
+                },
+                None,
+            )?;
+            playlists_repo::replace_playlist_items(c, "local:playlist:rm", &[t1.uri.clone(), t2.uri.clone(), t3.uri.clone()])?;
+            playlists_repo::remove_playlist_item(c, "local:playlist:rm", 1)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let uris = db.read(|c| playlists_repo::get_playlist_track_uris(c, "local:playlist:rm")).unwrap();
+        assert_eq!(uris, vec![t1.uri, t3.uri]);
+        let sum = db.read(|c| playlists_repo::get_playlist_summary(c, "local:playlist:rm")).unwrap().unwrap();
+        assert_eq!(sum.track_count, 2);
     }
 }

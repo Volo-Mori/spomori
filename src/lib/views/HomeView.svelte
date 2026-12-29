@@ -58,7 +58,7 @@
       aria-label="Profile and Settings"
     >
       {#if library.auth.avatarUrl}
-        <img src={library.auth.avatarUrl} alt="" class="w-full h-full object-cover" />
+        <img src={library.auth.avatarUrl} alt="" decoding="async" class="w-full h-full object-cover" />
       {:else if userInitial}
         {userInitial}
       {:else}

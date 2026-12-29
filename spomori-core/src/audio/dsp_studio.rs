@@ -1,7 +1,10 @@
 //! Zero-alloc pure-Rust real-time DSP Studio effects:
 //! 1. Dual-tap Hann-windowed granular pitch shifter (-12..+12 semitones independent of speed).
 //! 2. Stereo Schroeder/Freeverb reverb (4 parallel damped comb filters + 2 series all-pass per channel).
+//!
 //! All buffers are pre-allocated once on construction — zero heap allocations on the audio callback.
+
+use super::eq::sanitize_sample;
 
 const COMB_TUNINGS: [usize; 4] = [1116, 1277, 1422, 1617];
 const ALLPASS_TUNINGS: [usize; 2] = [556, 341];
@@ -26,9 +29,9 @@ impl CombFilter {
 
     #[inline]
     fn process(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
-        let out = self.buf[self.idx];
-        self.filter_store = out * (1.0 - damp) + self.filter_store * damp;
-        self.buf[self.idx] = input + self.filter_store * feedback;
+        let out = sanitize_sample(self.buf[self.idx]);
+        self.filter_store = sanitize_sample(out * (1.0 - damp) + self.filter_store * damp);
+        self.buf[self.idx] = sanitize_sample(input + self.filter_store * feedback);
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -57,9 +60,10 @@ impl AllPassFilter {
 
     #[inline]
     fn process(&mut self, input: f32) -> f32 {
-        let buf_out = self.buf[self.idx];
-        let out = -input + buf_out;
-        self.buf[self.idx] = input + buf_out * 0.5;
+        let inp = sanitize_sample(input);
+        let buf_out = sanitize_sample(self.buf[self.idx]);
+        let out = sanitize_sample(-inp + buf_out);
+        self.buf[self.idx] = sanitize_sample(inp + buf_out * 0.5);
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -110,8 +114,8 @@ impl StereoReverb {
 
     #[inline]
     pub fn set_params(&mut self, wet: f32, room_size: f32) {
-        self.target_wet = wet.clamp(0.0, 1.0);
-        self.target_room = room_size.clamp(0.0, 1.0);
+        self.target_wet = if wet.is_finite() { wet.clamp(0.0, 1.0) } else { 0.0 };
+        self.target_room = if room_size.is_finite() { room_size.clamp(0.0, 1.0) } else { 0.65 };
     }
 
     pub fn clear(&mut self) {
@@ -131,17 +135,19 @@ impl StereoReverb {
 
     #[inline]
     pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let sl = sanitize_sample(l);
+        let sr = sanitize_sample(r);
         // One-pole smooth (~20 ms) eliminates zipper clicks on slider drags
         self.current_wet += (self.target_wet - self.current_wet) * 0.002;
         self.current_room += (self.target_room - self.current_room) * 0.002;
 
         if self.current_wet < 0.0005 && self.target_wet < 0.0005 {
-            return (l, r);
+            return (sl, sr);
         }
 
         let feedback = 0.68 + self.current_room * 0.28; // safe stability <= 0.96
         let damp = 0.35;
-        let mono_in = (l + r) * 0.025;
+        let mono_in = (sl + sr) * 0.025;
 
         let mut out_l = 0.0_f32;
         let mut out_r = 0.0_f32;
@@ -156,7 +162,10 @@ impl StereoReverb {
 
         let wet = self.current_wet;
         let dry = 1.0 - wet * 0.45;
-        (l * dry + out_l * wet * 1.4, r * dry + out_r * wet * 1.4)
+        (
+            sanitize_sample(sl * dry + out_l * wet * 1.4),
+            sanitize_sample(sr * dry + out_r * wet * 1.4),
+        )
     }
 }
 
@@ -191,7 +200,11 @@ impl StereoPitchShifter {
 
     #[inline]
     pub fn set_ratio(&mut self, ratio: f32) {
-        self.target_ratio = ratio.clamp(0.5, 2.0);
+        self.target_ratio = if ratio.is_finite() {
+            ratio.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
     }
 
     pub fn clear(&mut self) {
@@ -207,7 +220,7 @@ impl StereoPitchShifter {
         if p < 0.0 {
             p += len;
         }
-        let i0 = p as usize;
+        let i0 = (p as usize) % buf.len();
         let i1 = (i0 + 1) % buf.len();
         let frac = p - i0 as f32;
         buf[i0] + (buf[i1] - buf[i0]) * frac
@@ -215,13 +228,15 @@ impl StereoPitchShifter {
 
     #[inline]
     pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let sl = sanitize_sample(l);
+        let sr = sanitize_sample(r);
         self.current_ratio += (self.target_ratio - self.current_ratio) * 0.002;
-        self.buf_l[self.write_idx] = l;
-        self.buf_r[self.write_idx] = r;
+        self.buf_l[self.write_idx] = sl;
+        self.buf_r[self.write_idx] = sr;
 
         if (self.current_ratio - 1.0).abs() < 0.003 && (self.target_ratio - 1.0).abs() < 0.003 {
             self.write_idx = (self.write_idx + 1) % PITCH_BUF_LEN;
-            return (l, r);
+            return (sl, sr);
         }
 
         // Advance phase proportional to (1.0 - ratio) / window
@@ -241,7 +256,7 @@ impl StereoPitchShifter {
             + Self::read_linear(&self.buf_r, wf - d2) * w2;
 
         self.write_idx = (self.write_idx + 1) % PITCH_BUF_LEN;
-        (ol, or)
+        (sanitize_sample(ol), sanitize_sample(or))
     }
 }
 
@@ -270,6 +285,56 @@ mod tests {
         ps.set_ratio(2.0); // +12 semitones
         for i in 0..4096 {
             let s = (i as f32 * 0.05).sin() * 0.7;
+            let (l, r) = ps.process_frame(s, -s);
+            assert!(l.is_finite() && r.is_finite());
+        }
+    }
+
+    #[test]
+    fn reverb_handles_nan_inf_and_flushes_denormals() {
+        let mut rev = StereoReverb::new(48_000);
+        rev.set_params(0.8, 1.0);
+        for s in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e-35, -1e-35, 0.0] {
+            let (l, r) = rev.process_frame(s, -s);
+            assert!(l.is_finite() && r.is_finite());
+        }
+        // Decay tail must not emit subnormals
+        for _ in 0..2048 {
+            let (l, r) = rev.process_frame(0.0, 0.0);
+            assert!(l == 0.0 || l.abs() >= 1e-20);
+            assert!(r == 0.0 || r.abs() >= 1e-20);
+        }
+    }
+
+    #[test]
+    fn reverb_set_params_sanitizes_nan_and_out_of_bounds() {
+        let mut rev = StereoReverb::new(48_000);
+        rev.set_params(f32::NAN, f32::INFINITY);
+        assert!(rev.target_wet.is_finite() && (0.0..=1.0).contains(&rev.target_wet));
+        assert!(rev.target_room.is_finite() && (0.0..=1.0).contains(&rev.target_room));
+        rev.set_params(5.0, -3.0);
+        assert_eq!(rev.target_wet, 1.0);
+        assert_eq!(rev.target_room, 0.0);
+    }
+
+    #[test]
+    fn pitch_shifter_clamps_bounds_and_sanitizes_nan() {
+        let mut ps = StereoPitchShifter::new();
+        ps.set_ratio(0.1);
+        assert_eq!(ps.target_ratio, 0.5);
+        ps.set_ratio(10.0);
+        assert_eq!(ps.target_ratio, 2.0);
+        ps.set_ratio(f32::NAN);
+        assert_eq!(ps.target_ratio, 1.0);
+        ps.set_ratio(f32::INFINITY);
+        assert_eq!(ps.target_ratio, 1.0);
+    }
+
+    #[test]
+    fn pitch_shifter_handles_nan_inf_input_frames() {
+        let mut ps = StereoPitchShifter::new();
+        ps.set_ratio(0.5);
+        for s in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, 0.0, 1e-35] {
             let (l, r) = ps.process_frame(s, -s);
             assert!(l.is_finite() && r.is_finite());
         }

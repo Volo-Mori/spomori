@@ -21,26 +21,35 @@
     }
   });
 
-  async function loadCandidates(q?: string) {
-    const t = ui.fixMatchTrack;
-    if (!t) return;
+  let loadSeq = 0;
+
+  async function loadCandidates(q?: string, targetUri?: string) {
+    const uri = targetUri ?? ui.fixMatchTrack?.uri;
+    if (!uri) return;
+    const seq = ++loadSeq;
     loading = true;
     try {
-      candidates = await api.getMatchCandidates(t.uri, q);
+      const next = await api.getMatchCandidates(uri, q);
+      if (seq === loadSeq && ui.fixMatchTrack?.uri === uri) {
+        candidates = next;
+      }
     } catch (e: any) {
-      pushToast(e?.message ?? "Failed to search alternate sources", "error");
+      if (seq === loadSeq && ui.fixMatchTrack?.uri === uri) {
+        pushToast(e?.message ?? "Failed to search alternate sources", "error");
+      }
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
   async function pin(cand: MatchCandidate) {
     const t = ui.fixMatchTrack;
     if (!t) return;
+    const targetUri = t.uri;
     try {
-      await api.pinTrackMatch(t.uri, cand, true);
+      await api.pinTrackMatch(targetUri, cand, true);
       pushToast(`Pinned "${cand.title}" permanently`);
-      ui.fixMatchTrack = null;
+      if (ui.fixMatchTrack?.uri === targetUri) ui.fixMatchTrack = null;
     } catch (e: any) {
       pushToast(e?.message ?? "Failed to pin match", "error");
     }
@@ -49,9 +58,12 @@
   async function resetMatch() {
     const t = ui.fixMatchTrack;
     if (!t) return;
-    await api.clearTrackMatch(t.uri);
+    const targetUri = t.uri;
+    await api.clearTrackMatch(targetUri);
     pushToast("Cleared saved match — will re-match automatically");
-    loadCandidates();
+    if (ui.fixMatchTrack?.uri === targetUri) {
+      loadCandidates(undefined, targetUri);
+    }
   }
 </script>
 

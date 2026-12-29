@@ -137,14 +137,13 @@ pub fn run_decode_loop(
 
     let src_rate = audio_params.sample_rate.unwrap_or(params.output_rate);
     let mut leading_trim = track.delay.unwrap_or(0) as usize;
-    if let (Some(dur), Some(tb)) = (track.duration, track.time_base) {
-        if let Some(t) = tb.calc_duration(dur) {
+    if let (Some(dur), Some(tb)) = (track.duration, track.time_base)
+        && let Some(t) = tb.calc_duration(dur) {
             let ms = (t.as_secs_f64() * 1000.0) as u64;
             if ms > 0 {
                 duration_ms_out.store(ms, Ordering::Relaxed);
             }
         }
-    }
 
     let mut decoder = build_codec_registry()
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())

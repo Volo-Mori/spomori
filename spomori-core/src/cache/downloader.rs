@@ -257,7 +257,23 @@ mod tests {
 
     #[test]
     fn batch_constants_are_polite() {
-        assert!(MAX_PLAYLIST_CONSECUTIVE_FAILURES >= 3 && MAX_PLAYLIST_CONSECUTIVE_FAILURES <= 10);
-        assert!(BATCH_PACING_MS >= 100);
+        const {
+            assert!(MAX_PLAYLIST_CONSECUTIVE_FAILURES >= 3 && MAX_PLAYLIST_CONSECUTIVE_FAILURES <= 10);
+            assert!(BATCH_PACING_MS >= 100);
+        }
+    }
+
+    #[test]
+    fn in_flight_guard_cleans_up_on_panic() {
+        let set = Arc::new(Mutex::new(HashSet::new()));
+        let set_clone = set.clone();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = InFlightGuard::try_acquire(&set_clone, "spotify:track:panic").unwrap();
+            assert!(set_clone.lock().unwrap().contains("spotify:track:panic"));
+            panic!("simulated panic");
+        }));
+        assert!(res.is_err());
+        assert!(!set.lock().unwrap().contains("spotify:track:panic"));
+        assert!(InFlightGuard::try_acquire(&set, "spotify:track:panic").is_some());
     }
 }

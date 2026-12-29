@@ -1,4 +1,5 @@
 pub mod artist;
+pub mod deep_link;
 pub mod innertube_fast;
 pub mod innertube_search;
 pub mod recommendations;

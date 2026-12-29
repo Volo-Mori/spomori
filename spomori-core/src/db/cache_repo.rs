@@ -136,6 +136,10 @@ pub fn stats(conn: &Connection, budget_bytes: u64) -> Result<CacheStats, CoreErr
 /// Evicts oldest unpinned entries until total bytes <= budget_bytes.
 /// Returns list of spilled file_paths to unlink from disk.
 pub fn evict_lru(conn: &Connection, budget_bytes: u64) -> Result<Vec<String>, CoreError> {
+    // 0 means Unlimited cache budget — never evict
+    if budget_bytes == 0 {
+        return Ok(Vec::new());
+    }
     let current_total: u64 = conn.query_row(
         "SELECT COALESCE(SUM(byte_size), 0) FROM cache_blobs",
         [],

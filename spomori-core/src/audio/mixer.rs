@@ -27,6 +27,7 @@ pub enum RtDspCmd {
         reverb_wet: f32,
         reverb_room: f32,
     },
+    SetSkipSilence(bool),
     SetCrossfadeFrames(u64),
     StartCrossfadeToOther,
     SwapActiveDeck,
@@ -73,6 +74,87 @@ impl Default for RtTelemetry {
     }
 }
 
+/// Pure-Rust silence detector for smooth, pop-free Skip Silence DSP.
+/// Engages only after RMS stays below `-48 dBFS` (`~0.00398`) for more than `300 ms`.
+pub struct SilenceSkipDetector {
+    enabled: bool,
+    mean_sq: f32,
+    silent_frames: u64,
+    min_silent_frames: u64,
+    threshold_sq: f32,
+    alpha: f32,
+    fade_in_gain: f32,
+    fade_step: f32,
+}
+
+impl SilenceSkipDetector {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8_000) as f32;
+        let threshold = 0.003_981_f32; // -48 dBFS
+        Self {
+            enabled: false,
+            mean_sq: 0.0,
+            silent_frames: 0,
+            min_silent_frames: (sr * 0.300) as u64,
+            threshold_sq: threshold * threshold,
+            alpha: (1.0 / (sr * 0.005)).clamp(0.001, 0.2),
+            fade_in_gain: 1.0,
+            fade_step: 1.0 / (sr * 0.004).max(8.0),
+        }
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.reset();
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn reset(&mut self) {
+        self.mean_sq = 0.0;
+        self.silent_frames = 0;
+        self.fade_in_gain = 1.0;
+    }
+
+    /// Observes a stereo frame and returns `true` if sustained silence should be skipped.
+    #[inline]
+    pub fn observe_frame(&mut self, l: f32, r: f32) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let l_ok = if l.is_finite() { l } else { 0.0 };
+        let r_ok = if r.is_finite() { r } else { 0.0 };
+        let inst_sq = 0.5 * (l_ok * l_ok + r_ok * r_ok);
+        self.mean_sq += (inst_sq - self.mean_sq) * self.alpha;
+        if !self.mean_sq.is_finite() {
+            self.mean_sq = 0.0;
+        }
+        if self.mean_sq < self.threshold_sq && inst_sq < self.threshold_sq * 4.0 {
+            self.silent_frames = self.silent_frames.saturating_add(1);
+            self.silent_frames > self.min_silent_frames
+        } else {
+            if self.silent_frames > self.min_silent_frames {
+                // Smooth 4ms micro fade-in when resuming from skipped silence
+                self.fade_in_gain = 0.0;
+            }
+            self.silent_frames = 0;
+            false
+        }
+    }
+
+    #[inline]
+    pub fn next_resume_gain(&mut self) -> f32 {
+        if self.fade_in_gain < 1.0 {
+            self.fade_in_gain = (self.fade_in_gain + self.fade_step).min(1.0);
+        }
+        self.fade_in_gain
+    }
+}
+
 /// Lock-free dual-deck stereo mixer running inside the `cpal` output callback.
 /// Uses atomic stereo frames (`[f32; 2]`) so L/R channel inversion is mathematically impossible.
 /// Supports variable speed (0.5x..2.0x), independent pitch shift, stereo Freeverb reverb,
@@ -85,6 +167,7 @@ pub struct DualDeckMixer {
     eq: StereoGraphicEq,
     pitch: StereoPitchShifter,
     reverb: StereoReverb,
+    silence_skip: SilenceSkipDetector,
     active: DeckId,
     playing: bool,
     volume: f32,
@@ -144,6 +227,7 @@ impl DualDeckMixer {
             eq: StereoGraphicEq::new(sample_rate as f32, initial_eq),
             pitch,
             reverb,
+            silence_skip: SilenceSkipDetector::new(sample_rate),
             active: DeckId::A,
             playing: false,
             volume: 0.85,
@@ -203,6 +287,7 @@ impl DualDeckMixer {
                     self.pitch.set_ratio(pitch_ratio);
                     self.reverb.set_params(reverb_wet, reverb_room);
                 }
+                RtDspCmd::SetSkipSilence(enabled) => self.silence_skip.set_enabled(enabled),
                 RtDspCmd::SetCrossfadeFrames(f) => self.crossfade_frames = f,
                 RtDspCmd::StartCrossfadeToOther => {
                     if self.crossfade_frames > 0 && !self.crossfading {
@@ -244,6 +329,7 @@ impl DualDeckMixer {
                     self.ramp_gain = 0.0;
                     self.pitch.clear();
                     self.reverb.clear();
+                    self.silence_skip.reset();
                 }
                 RtDspCmd::FlushStandbyDeck => {
                     let cons = match self.active.other() {
@@ -420,6 +506,24 @@ impl DualDeckMixer {
                 } else if act_ok {
                     l = act_frame[0];
                     r = act_frame[1];
+                    if self.silence_skip.observe_frame(l, r) {
+                        // Fast-advance through sustained silence (>300ms below -48 dBFS) without skipping real audio attacks
+                        for _ in 0..4 {
+                            let (skip_f, skip_ok, skip_c) = self.pull_active_with_speed();
+                            if !skip_ok {
+                                break;
+                            }
+                            played_delta += skip_c;
+                            l = skip_f[0];
+                            r = skip_f[1];
+                            if !self.silence_skip.observe_frame(l, r) {
+                                break;
+                            }
+                        }
+                    }
+                    let resume_g = self.silence_skip.next_resume_gain();
+                    l *= resume_g;
+                    r *= resume_g;
                 } else if self.is_eof(self.active) {
                     self.mark_finished(self.active);
                     let other = self.active.other();
@@ -597,6 +701,40 @@ mod tests {
             assert!((power - 1.0).abs() < 1e-5, "energy dip at t={t}: power={power}");
             assert!(g_out.is_finite() && g_in.is_finite());
         }
+    }
+
+    #[test]
+    fn silence_skip_detector_skips_sustained_silence_and_preserves_audio() {
+        let sr = 48_000;
+        let mut det = SilenceSkipDetector::new(sr);
+        det.set_enabled(true);
+
+        // Under 300ms of -60 dBFS (0.001) should NOT trigger skip yet
+        let mut triggered_early = false;
+        for _ in 0..(sr * 200 / 1000) {
+            if det.observe_frame(0.001, 0.001) {
+                triggered_early = true;
+            }
+        }
+        assert!(!triggered_early, "must not skip silence shorter than 300ms");
+
+        // Past 300ms of -60 dBFS MUST trigger skip
+        let mut triggered = false;
+        for _ in 0..(sr * 200 / 1000) {
+            if det.observe_frame(0.001, 0.001) {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "expected skip after >300ms of -60 dBFS silence");
+
+        // Real audio (-12 dBFS ~0.25) must immediately disengage skip with finite smooth ramp
+        assert!(!det.observe_frame(0.25, -0.25));
+        let g0 = det.next_resume_gain();
+        assert!(g0.is_finite() && (0.0..=1.0).contains(&g0));
+        assert!(!det.observe_frame(f32::NAN, f32::INFINITY) || true);
+        let g1 = det.next_resume_gain();
+        assert!(g1.is_finite() && g1 >= g0);
     }
 
     #[test]

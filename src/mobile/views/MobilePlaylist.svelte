@@ -18,6 +18,7 @@
   import { pushToast, ui } from "../../lib/stores/ui.svelte";
   import type { PlaylistSummary, Track, TrackScope } from "../../lib/types";
   import SafeArt from "../components/SafeArt.svelte";
+  import SwipeTrackRow from "../components/SwipeTrackRow.svelte";
 
   let { uri, fixedTitle, fixedScope }: { uri?: string; fixedTitle?: string; fixedScope?: TrackScope } = $props();
 
@@ -279,35 +280,37 @@
         <div class="py-12 text-sm text-[#b3b3b3] text-center">No tracks yet.</div>
       {:else}
         {#each tracks as t, idx (t.uri + ":" + idx)}
-          <div class="h-[60px] flex items-center gap-3">
-            <button onclick={() => void playFrom(idx)} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer active:scale-[0.99] transition-transform">
-              <SafeArt src={t.artworkUrl} videoId={t.matchedVideoId} alt={t.title} className="w-[48px] h-[48px]" />
-              <div class="min-w-0 flex-1">
-                <div class="text-[15px] font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
-                  {#if player.snapshot.currentTrack?.uri === t.uri}
-                    <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
-                  {/if}
-                  <span class="truncate">{t.title}</span>
+          <SwipeTrackRow trackUri={t.uri} trackTitle={t.title}>
+            <div class="h-[60px] flex items-center gap-3">
+              <button onclick={() => void playFrom(idx)} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer active:scale-[0.99] transition-transform">
+                <SafeArt src={t.artworkUrl} videoId={t.matchedVideoId} alt={t.title} className="w-[48px] h-[48px]" />
+                <div class="min-w-0 flex-1">
+                  <div class="text-[15px] font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
+                    {#if player.snapshot.currentTrack?.uri === t.uri}
+                      <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
+                    {/if}
+                    <span class="truncate">{t.title}</span>
+                  </div>
+                  <div class="text-[13px] text-[#b3b3b3] truncate flex items-center gap-1.5 mt-0.5">
+                    {#if library.downloadingUris.has(t.uri)}
+                      <span class="w-3.5 h-3.5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full animate-spin shrink-0"></span>
+                    {:else if t.isPinnedAudio || library.downloadedUris.has(t.uri)}
+                      <span class="w-3.5 h-3.5 rounded-full bg-[#1db954] text-black flex items-center justify-center shrink-0">
+                        <ArrowDown class="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                    {/if}
+                    {#if t.explicit}
+                      <span class="text-[9px] font-bold px-1 rounded bg-[#a7a7a7] text-black leading-tight shrink-0">E</span>
+                    {/if}
+                    <span class="truncate">{t.artistsDisplay}</span>
+                  </div>
                 </div>
-                <div class="text-[13px] text-[#b3b3b3] truncate flex items-center gap-1.5 mt-0.5">
-                  {#if library.downloadingUris.has(t.uri)}
-                    <span class="w-3.5 h-3.5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full animate-spin shrink-0"></span>
-                  {:else if t.isPinnedAudio || library.downloadedUris.has(t.uri)}
-                    <span class="w-3.5 h-3.5 rounded-full bg-[#1db954] text-black flex items-center justify-center shrink-0">
-                      <ArrowDown class="w-2.5 h-2.5 stroke-[3]" />
-                    </span>
-                  {/if}
-                  {#if t.explicit}
-                    <span class="text-[9px] font-bold px-1 rounded bg-[#a7a7a7] text-black leading-tight shrink-0">E</span>
-                  {/if}
-                  <span class="truncate">{t.artistsDisplay}</span>
-                </div>
-              </div>
-            </button>
-            <button onclick={() => (ui.actionSheetTrack = t)} class="w-10 h-10 -mr-2 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
-              <MoreVertical class="w-5 h-5" />
-            </button>
-          </div>
+              </button>
+              <button onclick={() => (ui.actionSheetTrack = t)} class="w-10 h-10 -mr-2 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
+                <MoreVertical class="w-5 h-5" />
+              </button>
+            </div>
+          </SwipeTrackRow>
         {/each}
       {/if}
     </div>

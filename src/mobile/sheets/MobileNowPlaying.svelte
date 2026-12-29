@@ -5,6 +5,7 @@
     ChevronDown,
     Heart,
     ListMusic,
+    Maximize2,
     Moon,
     MoreVertical,
     Pause,
@@ -30,12 +31,14 @@
     onopenTuner,
     onopenSleep,
     onopenQueue,
+    onopenLyrics,
   }: {
     open: boolean;
     onclose: () => void;
     onopenTuner: () => void;
     onopenSleep: () => void;
     onopenQueue: () => void;
+    onopenLyrics: (doc: LyricsDoc | null, accent: string) => void;
   } = $props();
 
   let snap = $derived(player.snapshot);
@@ -47,6 +50,17 @@
   let previewMs = $state(0);
   let pos = $derived(seeking ? previewMs : snap.positionMs);
   let pct = $derived(Math.min(100, Math.max(0, (pos / duration) * 100)));
+
+  function commitSeek() {
+    if (!seeking) return;
+    seeking = false;
+    void sendCmd({ type: "seek", positionMs: Math.floor(previewMs) });
+  }
+
+  $effect(() => {
+    const _u = track?.uri;
+    if (_u) seeking = false;
+  });
   let accent = $derived(track?.accentHex || "#333344");
   let lyrics = $state<LyricsDoc | null>(null);
   let lyricsUri = "";
@@ -171,7 +185,11 @@
           max={duration}
           value={pos}
           oninput={(e) => { seeking = true; previewMs = Number((e.currentTarget as HTMLInputElement).value); }}
-          onchange={() => { seeking = false; void sendCmd({ type: "seek", positionMs: Math.floor(previewMs) }); }}
+          onchange={commitSeek}
+          onpointerup={commitSeek}
+          ontouchend={commitSeek}
+          ontouchcancel={() => { seeking = false; }}
+          onblur={() => { seeking = false; }}
           class="sp-range w-full"
           style="background: linear-gradient(to right, #fff 0%, #fff {pct}%, rgba(255,255,255,0.28) {pct}%, rgba(255,255,255,0.28) 100%);"
         />
@@ -216,7 +234,16 @@
 
       <!-- Synced Lyrics Card (1:1 Spotify 06-now-playing.png) -->
       <div class="mx-4 mt-5 rounded-[14px] p-4" style="background-color: {accent};">
-        <div class="text-[15px] font-bold mb-3">Lyrics</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-[15px] font-bold">Lyrics</div>
+          <button
+            onclick={() => { haptic(); onopenLyrics(lyrics, accent); }}
+            class="w-8 h-8 rounded-full bg-black/25 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+            aria-label="Expand Lyrics"
+          >
+            <Maximize2 class="w-4 h-4" />
+          </button>
+        </div>
         {#if visibleLyrics.length > 0}
           <div class="space-y-2.5 text-[18px] font-bold leading-snug">
             {#each visibleLyrics as line (line.idx)}

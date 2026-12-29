@@ -13,16 +13,19 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
   private var bridgeAttached = false
   private var hostWebView: WebView? = null
   private var lastSafeTopDp = 0
   private var lastSafeBottomDp = 0
+  private var pendingShareUrl: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    pendingShareUrl = extractShareUrl(intent)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) {
@@ -53,7 +56,7 @@ class MainActivity : TauriActivity() {
           return
         }
         wv.evaluateJavascript(
-          "(function(){return window.__handleAndroidBack ? window.__handleAndroidBack() : false;})()"
+          "(function(){return window.__spomoriHandleBack ? window.__spomoriHandleBack() : (window.__handleAndroidBack ? window.__handleAndroidBack() : false);})()"
         ) { result ->
           if (result != "true") {
             moveTaskToBack(true)
@@ -63,9 +66,43 @@ class MainActivity : TauriActivity() {
     })
   }
 
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    val shared = extractShareUrl(intent)
+    if (shared != null) {
+      pendingShareUrl = shared
+      dispatchPendingShareUrl()
+    }
+  }
+
   override fun onResume() {
     super.onResume()
     attachJsBridgeIfNeeded()
+    dispatchPendingShareUrl()
+  }
+
+  private fun extractShareUrl(intent: Intent?): String? {
+    if (intent == null) return null
+    val raw = when (intent.action) {
+      Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+      Intent.ACTION_VIEW -> intent.dataString
+      else -> null
+    }?.trim()
+    return raw?.takeIf { it.isNotEmpty() }
+  }
+
+  private fun dispatchPendingShareUrl() {
+    val wv = hostWebView ?: return
+    val url = pendingShareUrl ?: return
+    val quoted = JSONObject.quote(url)
+    pendingShareUrl = null
+    wv.post {
+      wv.evaluateJavascript(
+        "if (window.__onAndroidShareLink) { window.__onAndroidShareLink($quoted); }",
+        null
+      )
+    }
   }
 
   override fun onDestroy() {
@@ -86,6 +123,7 @@ class MainActivity : TauriActivity() {
       applySafeInsetsToWebView()
       wv.postDelayed({ applySafeInsetsToWebView() }, 600L)
       wv.postDelayed({ applySafeInsetsToWebView() }, 1800L)
+      wv.postDelayed({ dispatchPendingShareUrl() }, 1200L)
       return
     }
     if (retriesLeft > 0) {
@@ -188,6 +226,21 @@ class SpomoriJsBridge(
           else -> android.view.HapticFeedbackConstants.VIRTUAL_KEY
         }
         hostWebView.performHapticFeedback(code)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun shareText(title: String, text: String) {
+    activity.runOnUiThread {
+      try {
+        val send = Intent(Intent.ACTION_SEND).apply {
+          type = "text/plain"
+          putExtra(Intent.EXTRA_SUBJECT, title)
+          putExtra(Intent.EXTRA_TEXT, text)
+        }
+        activity.startActivity(Intent.createChooser(send, title))
       } catch (_: Exception) {
       }
     }

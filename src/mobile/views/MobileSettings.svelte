@@ -1,27 +1,63 @@
 <script lang="ts">
-  import { ArrowLeft, LogOut, RefreshCw, SlidersHorizontal } from "lucide-svelte";
+  import { ArrowLeft, LogOut, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-svelte";
   import { api } from "../../lib/ipc";
   import { library, syncSpotify } from "../../lib/stores/library.svelte";
   import { player, sendCmd } from "../../lib/stores/player.svelte";
   import { goBack } from "../../lib/stores/router.svelte";
   import { pushToast, ui } from "../../lib/stores/ui.svelte";
-  import type { AppSettings } from "../../lib/types";
+  import { formatBytes, type AppSettings, type StorageStats } from "../../lib/types";
 
   let settings = $state<AppSettings | null>(null);
+  let storage = $state<StorageStats | null>(null);
+  let clearing = $state(false);
+  let theme = $state<"dark" | "amoled">(
+    typeof localStorage !== "undefined" && localStorage.getItem("spomori:theme") === "amoled" ? "amoled" : "dark"
+  );
   let spDc = $state("");
+
+  const LIMITS = [
+    { mb: 512, label: "512 MB" },
+    { mb: 1024, label: "1 GB" },
+    { mb: 2048, label: "2 GB" },
+    { mb: 0, label: "Unlimited" },
+  ];
 
   $effect(() => {
     api.getSettings().then((s) => (settings = s)).catch(() => {});
+    api.getStorageStats().then((st) => (storage = st)).catch(() => {});
   });
+
+  function setTheme(next: "dark" | "amoled") {
+    theme = next;
+    try { localStorage.setItem("spomori:theme", next); } catch {}
+    document.documentElement.dataset.theme = next;
+  }
 
   async function save(patch: AppSettings) {
     settings = patch;
     try {
       settings = await api.updateSettings(patch);
+      storage = await api.getStorageStats();
     } catch {
       pushToast("Failed to save setting", "error");
     }
   }
+
+  async function clearTemp() {
+    clearing = true;
+    try {
+      storage = await api.clearTempCache();
+      pushToast("Temp cache cleared (downloads kept)");
+    } catch {
+      pushToast("Failed to clear cache", "error");
+    } finally {
+      clearing = false;
+    }
+  }
+
+  let totalStorage = $derived(storage ? Math.max(storage.downloadsBytes + storage.tempCacheBytes, 1) : 1);
+  let dlBarPct = $derived(storage ? Math.round((storage.downloadsBytes / totalStorage) * 100) : 0);
+  let tmpBarPct = $derived(storage ? Math.round((storage.tempCacheBytes / totalStorage) * 100) : 0);
 
   async function doSync() {
     try {
@@ -78,6 +114,14 @@
       {/if}
     </div>
 
+    <div class="rounded-[12px] bg-[#1e1e1e] p-4 space-y-2.5">
+      <div class="text-[15px] font-bold">Appearance</div>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick={() => setTheme("dark")} class="h-9 rounded-full text-xs font-bold cursor-pointer {theme === 'dark' ? 'bg-[#1db954] text-black' : 'bg-[#2a2a2a] text-white'}">Spotify Dark</button>
+        <button onclick={() => setTheme("amoled")} class="h-9 rounded-full text-xs font-bold cursor-pointer {theme === 'amoled' ? 'bg-[#1db954] text-black' : 'bg-[#2a2a2a] text-white'}">AMOLED Black</button>
+      </div>
+    </div>
+
     <div class="rounded-[12px] bg-[#1e1e1e] p-4 space-y-4">
       <button onclick={() => (ui.eqOpen = true)} class="w-full flex items-center justify-between cursor-pointer">
         <span class="text-[15px] font-semibold">Music Tuner & 10-Band EQ</span>
@@ -102,7 +146,55 @@
           <span>ReplayGain Normalization</span>
           <input type="checkbox" checked={player.snapshot.replaygainEnabled} onchange={(e) => void sendCmd({ type: "setReplayGain", enabled: (e.currentTarget as HTMLInputElement).checked })} class="accent-[#1db954] w-4 h-4" />
         </label>
+
+        <label class="flex items-center justify-between text-[14px] cursor-pointer">
+          <span>Skip Silence (&lt; -48 dBFS)</span>
+          <input type="checkbox" checked={Boolean(settings.skipSilence)} onchange={(e) => settings && save({ ...settings, skipSilence: (e.currentTarget as HTMLInputElement).checked })} class="accent-[#1db954] w-4 h-4" />
+        </label>
       {/if}
     </div>
+
+    {#if storage && settings}
+      <div class="rounded-[12px] bg-[#1e1e1e] p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-[15px] font-bold">Storage & Cache</div>
+          <button
+            onclick={() => void clearTemp()}
+            disabled={clearing}
+            class="h-8 px-3 rounded-full bg-[#2a2a2a] text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          >
+            <Trash2 class="w-3.5 h-3.5" /> {clearing ? "Clearing…" : "Clear temp cache"}
+          </button>
+        </div>
+
+        <div class="h-2.5 rounded-full bg-[#2a2a2a] overflow-hidden flex">
+          <div class="h-full bg-[#1db954]" style="width: {dlBarPct}%;"></div>
+          <div class="h-full bg-white/55" style="width: {tmpBarPct}%;"></div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-[12px]">
+          <div>
+            <div class="flex items-center gap-1.5 text-[#b3b3b3]"><span class="w-2 h-2 rounded-full bg-[#1db954]"></span> Downloads</div>
+            <div class="font-bold tabular-nums">{formatBytes(storage.downloadsBytes)} · {storage.downloadsCount}</div>
+          </div>
+          <div>
+            <div class="flex items-center gap-1.5 text-[#b3b3b3]"><span class="w-2 h-2 rounded-full bg-white/55"></span> Temp Cache</div>
+            <div class="font-bold tabular-nums">{formatBytes(storage.tempCacheBytes)} · {storage.tempCacheCount}</div>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="text-[12px] text-[#b3b3b3]">Cache limit</div>
+          <div class="grid grid-cols-4 gap-1.5">
+            {#each LIMITS as opt}
+              <button
+                onclick={() => settings && save({ ...settings, cacheBudgetMb: opt.mb })}
+                class="h-8 rounded-full text-[11px] font-semibold cursor-pointer {settings.cacheBudgetMb === opt.mb ? 'bg-[#1db954] text-black font-bold' : 'bg-[#2a2a2a] text-white'}"
+              >{opt.label}</button>
+            {/each}
+          </div>
+        </div>
+      </div>
+    {/if}
   </div>
 </div>

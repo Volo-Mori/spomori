@@ -120,6 +120,9 @@ export const api = {
   updateSettings: (patch: AppSettings) => invoke<AppSettings>("update_settings", { patch }),
   getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
   clearEphemeralCache: () => invoke<CacheStats>("clear_ephemeral_cache"),
+  getStorageStats: () => invoke<import("./types").StorageStats>("get_storage_stats"),
+  clearTempCache: () => invoke<import("./types").StorageStats>("clear_temp_cache"),
+  playSharedUrl: (url: string) => invoke<string>("play_shared_url", { url }),
   setTrackAudioPin: (trackUri: string, pinned: boolean) =>
     invoke<boolean>("set_track_audio_pin", { trackUri, pinned }),
   renamePlaylist: (uri: string, name: string) =>

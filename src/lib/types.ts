@@ -352,6 +352,14 @@ export interface CacheStats {
   cachedTrackCount: number;
 }
 
+export interface StorageStats {
+  downloadsBytes: number;
+  downloadsCount: number;
+  tempCacheBytes: number;
+  tempCacheCount: number;
+  maxCacheMb: number;
+}
+
 export interface AppSettings {
   cacheBudgetMb: number;
   crossfadeSecs: number;
@@ -363,6 +371,7 @@ export interface AppSettings {
   pathfinderHashCount: number;
   sponsorblockEnabled: boolean;
   trimSilence: boolean;
+  skipSilence?: boolean;
   discordRpcEnabled: boolean;
   lastfmEnabled: boolean;
   listenbrainzEnabled: boolean;

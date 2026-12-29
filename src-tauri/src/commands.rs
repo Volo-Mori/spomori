@@ -466,6 +466,28 @@ pub fn clear_ephemeral_cache(state: State<'_, AppState>) -> Result<CacheStats, I
 }
 
 #[tauri::command]
+pub fn get_storage_stats(
+    state: State<'_, AppState>,
+) -> Result<spomori_core::domain::StorageStats, IpcError> {
+    Ok(state.runtime.get_storage_stats()?)
+}
+
+#[tauri::command]
+pub fn clear_temp_cache(
+    state: State<'_, AppState>,
+) -> Result<spomori_core::domain::StorageStats, IpcError> {
+    Ok(state.runtime.clear_temp_cache()?)
+}
+
+#[tauri::command]
+pub async fn play_shared_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<String, IpcError> {
+    Ok(state.runtime.play_shared_url(&url).await?)
+}
+
+#[tauri::command]
 pub fn set_track_audio_pin(
     state: State<'_, AppState>,
     track_uri: String,

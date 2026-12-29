@@ -116,6 +116,25 @@ button:focus:not(:focus-visible),
 .eq-bars span:nth-child(3) { animation-delay: 0.36s; animation-duration: 0.8s; }
 .eq-bars.paused span { animation-play-state: paused; transform: scaleY(0.35); }
 
+/* Pure AMOLED Black theme override (zero-flicker CSS class swap) */
+[data-theme="amoled"],
+[data-theme="amoled"] body {
+  background-color: #000000 !important;
+}
+[data-theme="amoled"] .bg-\[\#121212\],
+[data-theme="amoled"] .bg-\[\#181818\] {
+  background-color: #000000 !important;
+}
+[data-theme="amoled"] .bg-\[\#1e1e1e\],
+[data-theme="amoled"] .bg-\[\#1E1E1E\] {
+  background-color: #0a0a0a !important;
+}
+[data-theme="amoled"] .bg-\[\#242424\],
+[data-theme="amoled"] .bg-\[\#282828\],
+[data-theme="amoled"] .bg-\[\#2a2a2a\] {
+  background-color: #121212 !important;
+}
+
 /* Ultra-thin hover-reveal scrollbars on desktop */
 @media (min-width: 768px) and (pointer: fine) {
   * {

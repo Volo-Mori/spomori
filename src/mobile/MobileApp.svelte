@@ -6,6 +6,7 @@
   import { initPlayerStore, player, sendCmd } from "../lib/stores/player.svelte";
   import { canGoBack, currentRoute, goBack, navigate } from "../lib/stores/router.svelte";
   import { initUiEvents, pushToast, ui } from "../lib/stores/ui.svelte";
+  import type { LyricsDoc } from "../lib/types";
   import MobileBottomNav from "./components/MobileBottomNav.svelte";
   import MobileMiniPlayer from "./components/MobileMiniPlayer.svelte";
   import MobileNowPlaying from "./sheets/MobileNowPlaying.svelte";
@@ -22,10 +23,18 @@
   import MobileSettings from "./views/MobileSettings.svelte";
   import MobileWrapped from "./views/MobileWrapped.svelte";
 
+  if (typeof localStorage !== "undefined") {
+    const savedTheme = localStorage.getItem("spomori:theme");
+    if (savedTheme === "amoled") document.documentElement.dataset.theme = "amoled";
+  }
+
   let route = $derived(currentRoute());
   let nowPlayingOpen = $state(false);
   let sleepOpen = $state(false);
   let queueOpen = $state(false);
+  let lyricsOpen = $state(false);
+  let lyricsDoc = $state<LyricsDoc | null>(null);
+  let lyricsAccent = $state("#2d2d3a");
 
   let lastMetaKey = "";
   let lastMetaMs = 0;
@@ -61,15 +70,34 @@
         else if (cmd === "seek") void sendCmd({ type: "seek", positionMs: Math.max(0, Math.floor(posMs)) });
       };
 
-    (window as unknown as { __handleAndroidBack?: () => boolean }).__handleAndroidBack = () => {
+    const handleBack = () => {
+      if (ui.fixMatchTrack) { ui.fixMatchTrack = null; return true; }
       if (ui.eqOpen) { ui.eqOpen = false; return true; }
       if (sleepOpen) { sleepOpen = false; return true; }
       if (queueOpen) { queueOpen = false; return true; }
+      if (lyricsOpen) { lyricsOpen = false; return true; }
       if (ui.actionSheetTrack) { ui.actionSheetTrack = null; return true; }
       if (nowPlayingOpen) { nowPlayingOpen = false; return true; }
       if (canGoBack()) { goBack(); return true; }
       if (currentRoute().view !== "home") { navigate({ view: "home" }); return true; }
       return false;
+    };
+    const w = window as unknown as {
+      __handleAndroidBack?: () => boolean;
+      __spomoriHandleBack?: () => boolean;
+      __onAndroidShareLink?: (url: string) => void;
+    };
+    w.__handleAndroidBack = handleBack;
+    w.__spomoriHandleBack = handleBack;
+    w.__onAndroidShareLink = async (url: string) => {
+      if (!url?.trim()) return;
+      try {
+        const title = await api.playSharedUrl(url.trim());
+        pushToast(`Playing "${title}"`);
+        nowPlayingOpen = true;
+      } catch {
+        pushToast("Unsupported shared link", "error");
+      }
     };
 
     (window as unknown as { __onAndroidSpotifyCookie?: (spDc: string) => void }).__onAndroidSpotifyCookie =
@@ -140,7 +168,13 @@
     onopenTuner={() => (ui.eqOpen = true)}
     onopenSleep={() => (sleepOpen = true)}
     onopenQueue={() => (queueOpen = true)}
+    onopenLyrics={(doc, acc) => { lyricsDoc = doc; lyricsAccent = acc; lyricsOpen = true; }}
   />
+  {#if lyricsOpen}
+    {#await import("./sheets/MobileLyricsSheet.svelte") then { default: MobileLyricsSheet }}
+      <MobileLyricsSheet open={lyricsOpen} lyrics={lyricsDoc} accent={lyricsAccent} onclose={() => (lyricsOpen = false)} />
+    {/await}
+  {/if}
   <MobileTunerSheet open={ui.eqOpen} onclose={() => (ui.eqOpen = false)} />
   <MobileSleepSheet open={sleepOpen} onclose={() => (sleepOpen = false)} />
   <MobileQueueSheet open={queueOpen} onclose={() => (queueOpen = false)} />

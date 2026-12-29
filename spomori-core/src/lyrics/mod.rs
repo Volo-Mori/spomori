@@ -3,8 +3,9 @@ use std::sync::OnceLock;
 use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
+use serde_json::Value;
 
-use crate::db::{state_repo, Database};
+use crate::db::{matches_repo, state_repo, Database};
 use crate::domain::{LyricLine, LyricWord, LyricsDoc, Track};
 use crate::error::CoreError;
 
@@ -109,13 +110,65 @@ impl LyricsService {
             });
             doc
         } else {
-            LyricsDoc {
-                track_uri: track.uri.clone(),
-                synced: false,
-                instrumental: false,
-                lines: Vec::new(),
-                plain_lyrics: None,
-                source: "none".into(),
+            let ytm_vid = track
+                .matched_video_id
+                .clone()
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    if track.source == "ytm" && !track.source_id.is_empty() {
+                        Some(track.source_id.clone())
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    self.db
+                        .read(|c| matches_repo::get_match(c, &track.uri))
+                        .ok()
+                        .flatten()
+                        .map(|m| m.ytm_video_id)
+                });
+            if let Some(vid) = ytm_vid
+                && let Some((lines, plain)) = fetch_ytm_lyrics(&self.http, &vid).await
+            {
+                let synced = !lines.is_empty();
+                let raw_lrc = if synced {
+                    Some(
+                        lines
+                            .iter()
+                            .map(|l| {
+                                let m = l.time_ms / 60_000;
+                                let s = (l.time_ms / 1000) % 60;
+                                let cs = (l.time_ms % 1000) / 10;
+                                format!("[{m:02}:{s:02}.{cs:02}]{}", l.text)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                } else {
+                    None
+                };
+                let doc = LyricsDoc {
+                    track_uri: track.uri.clone(),
+                    synced,
+                    instrumental: false,
+                    lines,
+                    plain_lyrics: plain,
+                    source: "ytm".into(),
+                };
+                let _ = self.db.write(|conn| {
+                    state_repo::put_cached_lyrics(conn, &doc, raw_lrc.as_deref(), None)
+                });
+                doc
+            } else {
+                LyricsDoc {
+                    track_uri: track.uri.clone(),
+                    synced: false,
+                    instrumental: false,
+                    lines: Vec::new(),
+                    plain_lyrics: None,
+                    source: "none".into(),
+                }
             }
         };
         Ok(doc)
@@ -186,6 +239,170 @@ fn word_ts_regex() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>").ok())
         .as_ref()
+}
+
+/// Fetches timed or plain lyrics from YouTube Music InnerTube `WEB_REMIX`
+/// (`/youtubei/v1/next` -> `MPLYt...` browseId -> `/youtubei/v1/browse`).
+pub async fn fetch_ytm_lyrics(http: &Client, video_id: &str) -> Option<(Vec<LyricLine>, Option<String>)> {
+    let next_body = serde_json::json!({
+        "videoId": video_id,
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250101.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+    let next_resp = http
+        .post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&next_body)
+        .send()
+        .await
+        .ok()?;
+    if !next_resp.status().is_success() {
+        return None;
+    }
+    let next_val: Value = next_resp.json().await.ok()?;
+    let browse_id = find_lyrics_browse_id(&next_val)?;
+
+    let browse_body = serde_json::json!({
+        "browseId": browse_id,
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250101.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+    let browse_resp = http
+        .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&browse_body)
+        .send()
+        .await
+        .ok()?;
+    if !browse_resp.status().is_success() {
+        return None;
+    }
+    let browse_val: Value = browse_resp.json().await.ok()?;
+    parse_ytm_lyrics_json(&browse_val)
+}
+
+fn find_lyrics_browse_id(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(id) = map.get("browseId").and_then(Value::as_str)
+                && id.starts_with("MPLYt")
+            {
+                return Some(id.to_string());
+            }
+            for v in map.values() {
+                if let Some(found) = find_lyrics_browse_id(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(found) = find_lyrics_browse_id(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Parses YTM `/youtubei/v1/browse` lyrics response into synced lines (if `timedLyricsData`
+/// is present) and/or plain lyrics text.
+pub fn parse_ytm_lyrics_json(browse_val: &Value) -> Option<(Vec<LyricLine>, Option<String>)> {
+    let mut timed = Vec::new();
+    let mut plain_parts = Vec::new();
+    collect_ytm_lyrics_nodes(browse_val, &mut timed, &mut plain_parts);
+
+    if !timed.is_empty() {
+        timed.sort_by_key(|l| l.time_ms);
+        let plain = if plain_parts.is_empty() {
+            Some(timed.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"))
+        } else {
+            Some(plain_parts.join("\n"))
+        };
+        return Some((timed, plain));
+    }
+
+    let plain_joined = plain_parts
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !plain_joined.is_empty() {
+        return Some((Vec::new(), Some(plain_joined)));
+    }
+    None
+}
+
+fn collect_ytm_lyrics_nodes(val: &Value, timed: &mut Vec<LyricLine>, plain: &mut Vec<String>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(arr) = map.get("timedLyricsData").and_then(Value::as_array) {
+                for item in arr {
+                    let Some(text) = item.get("lyricLine").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let start_ms = item
+                        .get("cueRange")
+                        .and_then(|c| c.get("startTimeMilliseconds"))
+                        .and_then(|v| {
+                            v.as_str()
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .or_else(|| v.as_u64())
+                        });
+                    if let Some(time_ms) = start_ms {
+                        timed.push(LyricLine {
+                            time_ms,
+                            text: text.trim().to_string(),
+                            words: Vec::new(),
+                        });
+                    }
+                }
+            }
+            if let Some(desc) = map
+                .get("musicDescriptionShelfRenderer")
+                .and_then(|r| r.get("description"))
+                .and_then(|d| d.get("runs"))
+                .and_then(Value::as_array)
+            {
+                let text = desc
+                    .iter()
+                    .filter_map(|r| r.get("text").and_then(Value::as_str))
+                    .collect::<String>();
+                if !text.trim().is_empty() {
+                    plain.push(text);
+                }
+            }
+            for v in map.values() {
+                collect_ytm_lyrics_nodes(v, timed, plain);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_ytm_lyrics_nodes(v, timed, plain);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
@@ -353,6 +570,45 @@ mod tests {
         assert_eq!(lookup(19_999), Some(0));
         assert_eq!(lookup(20_000), Some(1));
         assert_eq!(lookup(45_000), Some(2));
+    }
+
+    #[test]
+    fn parses_ytm_timed_and_plain_lyrics_json() {
+        let timed_fixture = serde_json::json!({
+            "contents": {
+                "elementRenderer": {
+                    "timedLyricsModel": {
+                        "lyricsData": {
+                            "timedLyricsData": [
+                                { "lyricLine": "Second line", "cueRange": { "startTimeMilliseconds": "12500" } },
+                                { "lyricLine": "First line", "cueRange": { "startTimeMilliseconds": "4200" } }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let (lines, plain) = parse_ytm_lyrics_json(&timed_fixture).expect("timed lyrics");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].time_ms, 4200);
+        assert_eq!(lines[0].text, "First line");
+        assert_eq!(lines[1].time_ms, 12500);
+        assert_eq!(plain.as_deref(), Some("First line\nSecond line"));
+
+        let plain_fixture = serde_json::json!({
+            "contents": {
+                "sectionListRenderer": {
+                    "contents": [{
+                        "musicDescriptionShelfRenderer": {
+                            "description": { "runs": [{ "text": "Plain verse one\n" }, { "text": "Plain verse two" }] }
+                        }
+                    }]
+                }
+            }
+        });
+        let (p_lines, p_text) = parse_ytm_lyrics_json(&plain_fixture).expect("plain lyrics");
+        assert!(p_lines.is_empty());
+        assert_eq!(p_text.as_deref(), Some("Plain verse one\nPlain verse two"));
     }
 
     #[test]

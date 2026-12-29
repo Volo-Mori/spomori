@@ -188,7 +188,10 @@ impl PlaybackEngine {
         }
 
         let sink = AudioSink::open_default(&eq, &dsp)
-            .map(Arc::new)
+            .map(|s| {
+                s.send_cmd(RtDspCmd::SetSkipSilence(settings.skip_silence));
+                Arc::new(s)
+            })
             .map_err(|e| tracing::warn!("Audio sink init deferred: {e}"))
             .ok();
 
@@ -299,6 +302,7 @@ impl PlaybackEngine {
         if let Some(sink) = self.sink.lock().unwrap().as_ref() {
             let frames = (st.snapshot.crossfade_secs * sink.sample_rate as f32) as u64;
             sink.send_cmd(RtDspCmd::SetCrossfadeFrames(frames));
+            sink.send_cmd(RtDspCmd::SetSkipSilence(st.settings.skip_silence));
         }
     }
 

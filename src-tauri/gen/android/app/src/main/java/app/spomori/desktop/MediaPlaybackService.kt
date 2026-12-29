@@ -258,6 +258,7 @@ class MediaPlaybackService : Service() {
             val mgr = getSystemService(NotificationManager::class.java)
             mgr?.notify(NOTIFICATION_ID, notif)
         }
+        SpomoriWidgetProvider.updateAll(this, curTitle, curArtist, curPlaying, curArtBitmap)
     }
 
     private fun requestAudioFocus() {

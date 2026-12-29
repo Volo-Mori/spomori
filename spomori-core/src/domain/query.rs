@@ -64,6 +64,16 @@ pub struct CacheStats {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    pub downloads_bytes: u64,
+    pub downloads_count: u32,
+    pub temp_cache_bytes: u64,
+    pub temp_cache_count: u32,
+    pub max_cache_mb: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub cache_budget_mb: u64,
     pub crossfade_secs: f32,
@@ -77,6 +87,8 @@ pub struct AppSettings {
     pub sponsorblock_enabled: bool,
     #[serde(default)]
     pub trim_silence: bool,
+    #[serde(default)]
+    pub skip_silence: bool,
     #[serde(default)]
     pub discord_rpc_enabled: bool,
     #[serde(default)]
@@ -104,6 +116,7 @@ impl Default for AppSettings {
             pathfinder_hash_count: 109,
             sponsorblock_enabled: true,
             trim_silence: false,
+            skip_silence: false,
             discord_rpc_enabled: false,
             lastfm_enabled: false,
             listenbrainz_enabled: false,

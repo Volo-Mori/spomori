@@ -1,9 +1,16 @@
 <script lang="ts">
   import { RotateCcw, X } from "lucide-svelte";
+  import { api } from "../../lib/ipc";
   import { applyPreset, applyStudioPreset, player, updateDsp, updateEq } from "../../lib/stores/player.svelte";
-  import { EQ_FREQUENCIES, type DspPreset, type EqPreset } from "../../lib/types";
+  import { EQ_FREQUENCIES, type AppSettings, type DspPreset, type EqPreset } from "../../lib/types";
 
   let { open, onclose }: { open: boolean; onclose: () => void } = $props();
+  let settings = $state<AppSettings | null>(null);
+
+  $effect(() => {
+    if (!open) return;
+    api.getSettings().then((s) => (settings = s)).catch(() => {});
+  });
 
   const DSP_PRESETS: { id: DspPreset; label: string }[] = [
     { id: "normal", label: "Normal" },
@@ -112,6 +119,12 @@
             <input type="checkbox" checked={dsp.tapeLinked} onchange={(e) => void updateDsp({ ...dsp, preset: "custom", tapeLinked: (e.currentTarget as HTMLInputElement).checked })} class="accent-[#1db954]" />
             <span>Link speed & pitch (tape slowed mode)</span>
           </label>
+          {#if settings}
+            <label class="col-span-2 flex items-center justify-between text-[#b3b3b3] cursor-pointer pt-1 border-t border-white/10">
+              <span>Skip Silence (&lt; -48 dBFS)</span>
+              <input type="checkbox" checked={Boolean(settings.skipSilence)} onchange={async (e) => { if (!settings) return; settings = await api.updateSettings({ ...settings, skipSilence: (e.currentTarget as HTMLInputElement).checked }); }} class="accent-[#1db954]" />
+            </label>
+          {/if}
         </div>
 
         <div class="flex items-center justify-between gap-2">

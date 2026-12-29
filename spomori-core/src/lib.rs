@@ -28,7 +28,7 @@ use domain::{
     AlbumDetail, AppSettings, ArtistDetail, AuthStatus, BannedItem, BookmarkItem, CacheStats,
     DedupeReport, FollowedArtist, HomeShelf, ImportReport, LibrarySyncStats, LocalScanReport,
     LyricsDoc, MatchCandidate, PlaylistSummary, PlayerEvent, SavedAlbum, SearchResults,
-    TrackWindowPage, TrackWindowQuery, WrappedStats,
+    StorageStats, TrackWindowPage, TrackWindowQuery, WrappedStats,
 };
 use engine::PlaybackEngine;
 use error::CoreError;
@@ -369,7 +369,12 @@ impl SpomoriRuntime {
     }
 
     pub fn update_settings(&self, mut patch: AppSettings) -> Result<AppSettings, CoreError> {
-        patch.cache_budget_mb = patch.cache_budget_mb.clamp(256, 102_400);
+        // 0 means Unlimited cache budget; otherwise clamp between 256 MB and 100 GB
+        patch.cache_budget_mb = if patch.cache_budget_mb == 0 {
+            0
+        } else {
+            patch.cache_budget_mb.clamp(256, 102_400)
+        };
         patch.crossfade_secs = patch.crossfade_secs.clamp(0.0, 12.0);
         patch.pathfinder_hash_count = self.db.read(state_repo::count_pathfinder_hashes)?;
         self.db
@@ -381,7 +386,111 @@ impl SpomoriRuntime {
 
     pub fn cache_stats(&self) -> Result<CacheStats, CoreError> {
         let s = self.get_settings()?;
-        self.cache.stats(s.cache_budget_mb * 1024 * 1024)
+        self.cache.stats(s.cache_budget_mb.saturating_mul(1024 * 1024))
+    }
+
+    pub fn get_storage_stats(&self) -> Result<StorageStats, CoreError> {
+        let s = self.get_settings()?;
+        self.cache.storage_stats(s.cache_budget_mb)
+    }
+
+    pub fn clear_temp_cache(&self) -> Result<StorageStats, CoreError> {
+        let s = self.get_settings()?;
+        let _ = self.cache.clear_ephemeral(s.cache_budget_mb.saturating_mul(1024 * 1024))?;
+        self.cache.storage_stats(s.cache_budget_mb)
+    }
+
+    /// Parses an Android `ACTION_SEND` / `ACTION_VIEW` shared music link,
+    /// ensures metadata exists in SQLite, and starts playback immediately.
+    pub async fn play_shared_url(&self, raw_url: &str) -> Result<String, CoreError> {
+        let target = ytm::deep_link::parse_shared_url(raw_url)
+            .ok_or_else(|| CoreError::InvalidInput("unsupported shared music link".into()))?;
+        match target {
+            ytm::deep_link::DeepLinkTarget::YouTubeVideo(vid) => {
+                let uri = format!("ytm:track:{vid}");
+                let existing = self.db.read(|c| tracks_repo::get_track(c, &uri))?;
+                let label = if let Some(t) = existing {
+                    t.title
+                } else {
+                    let track = ytm::deep_link::fetch_yt_track_metadata(&self.http, &vid)
+                        .await
+                        .unwrap_or_else(|| domain::Track {
+                            uri: uri.clone(),
+                            source: "ytm".into(),
+                            source_id: vid.clone(),
+                            title: "Shared Track".into(),
+                            artists: vec![domain::ArtistRef {
+                                uri: "name:YouTube".into(),
+                                name: "YouTube".into(),
+                            }],
+                            artists_display: "YouTube".into(),
+                            album_uri: None,
+                            album_name: String::new(),
+                            track_number: None,
+                            disc_number: None,
+                            duration_ms: 0,
+                            isrc: None,
+                            explicit: false,
+                            artwork_url: None,
+                            accent_hex: None,
+                            loudness_lufs: None,
+                            replaygain_db: None,
+                            is_liked: false,
+                            is_pinned_audio: false,
+                            matched_video_id: Some(vid.clone()),
+                        });
+                    let title = track.title.clone();
+                    let _ = self.db.write(|c| tracks_repo::upsert_track(c, &track));
+                    title
+                };
+                self.engine.dispatch(domain::PlayerCommand::PlayTrack { track_uri: uri })?;
+                Ok(label)
+            }
+            ytm::deep_link::DeepLinkTarget::SpotifyTrack(sid) => {
+                let uri = format!("spotify:track:{sid}");
+                if let Some(t) = self.db.read(|c| tracks_repo::get_track(c, &uri))? {
+                    let label = t.title;
+                    self.engine.dispatch(domain::PlayerCommand::PlayTrack { track_uri: uri })?;
+                    return Ok(label);
+                }
+                let (title, thumb) = ytm::deep_link::fetch_spotify_oembed(&self.http, &sid)
+                    .await
+                    .ok_or_else(|| CoreError::NotFound(format!("spotify track {sid}")))?;
+                let results = self.search_catalog(&title, 3).await?;
+                if let Some(first) = results.tracks.into_iter().next() {
+                    let label = first.title.clone();
+                    let first_uri = first.uri.clone();
+                    let _ = self.db.write(|c| tracks_repo::upsert_track(c, &first));
+                    self.engine.dispatch(domain::PlayerCommand::PlayTrack { track_uri: first_uri })?;
+                    return Ok(label);
+                }
+                let fallback = domain::Track {
+                    uri: uri.clone(),
+                    source: "spotify".into(),
+                    source_id: sid,
+                    title: title.clone(),
+                    artists: Vec::new(),
+                    artists_display: "Spotify".into(),
+                    album_uri: None,
+                    album_name: String::new(),
+                    track_number: None,
+                    disc_number: None,
+                    duration_ms: 0,
+                    isrc: None,
+                    explicit: false,
+                    artwork_url: thumb,
+                    accent_hex: None,
+                    loudness_lufs: None,
+                    replaygain_db: None,
+                    is_liked: false,
+                    is_pinned_audio: false,
+                    matched_video_id: None,
+                };
+                let _ = self.db.write(|c| tracks_repo::upsert_track(c, &fallback));
+                self.engine.dispatch(domain::PlayerCommand::PlayTrack { track_uri: uri })?;
+                Ok(title)
+            }
+        }
     }
 
     pub async fn download_track(&self, track_uri: &str) -> Result<bool, CoreError> {

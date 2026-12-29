@@ -6,6 +6,7 @@
   import { ui } from "../../lib/stores/ui.svelte";
   import type { Track, WrappedStats, WrappedTopTrack } from "../../lib/types";
   import SafeArt from "../components/SafeArt.svelte";
+  import SwipeTrackRow from "../components/SwipeTrackRow.svelte";
 
   let range = $state<"7d" | "30d" | "all">("30d");
   let stats = $state<WrappedStats | null>(null);
@@ -93,24 +94,26 @@
       <h2 class="text-[18px] font-bold mb-2">Top tracks</h2>
       <div class="space-y-1.5 mb-6">
         {#each stats.topTracks.slice(0, 10) as t, i (t.uri)}
-          <div class="h-[58px] flex items-center gap-2.5">
-            <button onclick={() => playTop(i)} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer active:scale-[0.99] transition-transform">
-              <span class="w-4 text-xs text-[#b3b3b3] tabular-nums shrink-0 text-center">{i + 1}</span>
-              <SafeArt src={t.artworkUrl} alt={t.title} className="w-11 h-11" />
-              <div class="min-w-0 flex-1">
-                <div class="text-[14px] font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
-                  {#if player.snapshot.currentTrack?.uri === t.uri}
-                    <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
-                  {/if}
-                  <span class="truncate">{t.title}</span>
+          <SwipeTrackRow trackUri={t.uri} trackTitle={t.title}>
+            <div class="h-[58px] flex items-center gap-2.5">
+              <button onclick={() => playTop(i)} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer active:scale-[0.99] transition-transform">
+                <span class="w-4 text-xs text-[#b3b3b3] tabular-nums shrink-0 text-center">{i + 1}</span>
+                <SafeArt src={t.artworkUrl} alt={t.title} className="w-11 h-11" />
+                <div class="min-w-0 flex-1">
+                  <div class="text-[14px] font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
+                    {#if player.snapshot.currentTrack?.uri === t.uri}
+                      <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
+                    {/if}
+                    <span class="truncate">{t.title}</span>
+                  </div>
+                  <div class="text-[12px] text-[#b3b3b3] truncate tabular-nums">{t.artistsDisplay} · {t.playCount} {t.playCount === 1 ? "play" : "plays"}</div>
                 </div>
-                <div class="text-[12px] text-[#b3b3b3] truncate tabular-nums">{t.artistsDisplay} · {t.playCount} {t.playCount === 1 ? "play" : "plays"}</div>
-              </div>
-            </button>
-            <button onclick={() => (ui.actionSheetTrack = toMenuTrack(t))} class="w-9 h-9 -mr-1 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
-              <MoreVertical class="w-4 h-4" />
-            </button>
-          </div>
+              </button>
+              <button onclick={() => (ui.actionSheetTrack = toMenuTrack(t))} class="w-9 h-9 -mr-1 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
+                <MoreVertical class="w-4 h-4" />
+              </button>
+            </div>
+          </SwipeTrackRow>
         {/each}
       </div>
     {/if}

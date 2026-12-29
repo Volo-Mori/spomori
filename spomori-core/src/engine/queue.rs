@@ -416,6 +416,30 @@ mod tests {
     }
 
     #[test]
+    fn queue_reorder_updates_active_index_and_handles_bounds() {
+        let mut q = PlayQueue::default();
+        q.set_context(None, vec!["t:0".into(), "t:1".into(), "t:2".into(), "t:3".into()], 1);
+        assert_eq!(q.current().unwrap().track_uri, "t:1");
+
+        // Move item after active (3) before active (0) -> active shifts right to 2
+        q.reorder(3, 0);
+        assert_eq!(q.current_index, 2);
+        assert_eq!(q.current().unwrap().track_uri, "t:1");
+        assert_eq!(q.entries[0].track_uri, "t:3");
+
+        // Move active item (2) to index 0 -> active follows to 0
+        q.reorder(2, 0);
+        assert_eq!(q.current_index, 0);
+        assert_eq!(q.current().unwrap().track_uri, "t:1");
+
+        // Out-of-bounds reorder is a safe no-op
+        q.reorder(99, 0);
+        q.reorder(0, 99);
+        assert_eq!(q.entries.len(), 4);
+        assert_eq!(q.current().unwrap().track_uri, "t:1");
+    }
+
+    #[test]
     fn queue_repeat_one_and_repeat_all_behavior() {
         let mut q = PlayQueue::default();
         q.set_context(None, vec!["t:1".into(), "t:2".into()], 0);

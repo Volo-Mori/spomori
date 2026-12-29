@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::db::{cache_repo, Database};
-use crate::domain::CacheStats;
+use crate::domain::{CacheStats, StorageStats};
 use crate::error::CoreError;
 
 #[derive(Clone)]
@@ -127,10 +127,68 @@ impl UnifiedCacheManager {
         self.stats(budget_bytes)
     }
 
+    pub fn storage_stats(&self, max_cache_mb: u64) -> Result<StorageStats, CoreError> {
+        let budget_bytes = if max_cache_mb == 0 {
+            0
+        } else {
+            max_cache_mb.saturating_mul(1024 * 1024)
+        };
+        let cs = self.stats(budget_bytes)?;
+        Ok(StorageStats {
+            downloads_bytes: cs.audio_pinned_bytes,
+            downloads_count: cs.pinned_track_count,
+            temp_cache_bytes: cs.audio_ephemeral_bytes.saturating_add(cs.artwork_bytes),
+            temp_cache_count: cs.cached_track_count.saturating_sub(cs.pinned_track_count),
+            max_cache_mb,
+        })
+    }
+
     fn unlink_rel_paths(&self, rels: &[String]) {
         for rel in rels {
             let p = self.cache_dir.join(rel);
             let _ = std::fs::remove_file(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_ephemeral_preserves_pinned_downloads() {
+        let tmp = std::env::temp_dir().join(format!("spomori_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let db = Database::open_in_memory().unwrap();
+        let mgr = UnifiedCacheManager::new(db, tmp.clone()).unwrap();
+
+        let (pin_rel, pin_full) = mgr.audio_blob_path("spotify:track:pin1", "webm");
+        std::fs::create_dir_all(pin_full.parent().unwrap()).unwrap();
+        std::fs::write(&pin_full, vec![1u8; 4096]).unwrap();
+        mgr.register_audio_file("spotify:track:pin1", &pin_rel, "audio/webm", 4096, true, 0)
+            .unwrap();
+
+        let (tmp_rel, tmp_full) = mgr.audio_blob_path("spotify:track:tmp1", "webm");
+        std::fs::create_dir_all(tmp_full.parent().unwrap()).unwrap();
+        std::fs::write(&tmp_full, vec![2u8; 2048]).unwrap();
+        mgr.register_audio_file("spotify:track:tmp1", &tmp_rel, "audio/webm", 2048, false, 0)
+            .unwrap();
+
+        let before = mgr.storage_stats(1024).unwrap();
+        assert_eq!(before.downloads_count, 1);
+        assert_eq!(before.downloads_bytes, 4096);
+        assert_eq!(before.temp_cache_count, 1);
+        assert_eq!(before.temp_cache_bytes, 2048);
+
+        let _ = mgr.clear_ephemeral(0).unwrap();
+        let after = mgr.storage_stats(1024).unwrap();
+        assert_eq!(after.downloads_count, 1);
+        assert_eq!(after.downloads_bytes, 4096);
+        assert_eq!(after.temp_cache_count, 0);
+        assert_eq!(after.temp_cache_bytes, 0);
+        assert!(pin_full.exists(), "pinned download file must survive clear_temp_cache");
+        assert!(!tmp_full.exists(), "unpinned temp cache file must be removed");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

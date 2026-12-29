@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use serde::Deserialize;
+use tokio::sync::RwLock;
 
 use crate::domain::ResolvedStream;
 use crate::error::CoreError;
@@ -16,45 +17,117 @@ struct InnerTubeClientProfile {
     client_version: &'static str,
     user_agent: &'static str,
     client_header_id: &'static str,
+    device_make: Option<&'static str>,
+    device_model: Option<&'static str>,
+    os_name: Option<&'static str>,
+    os_version: Option<&'static str>,
+    android_sdk_version: Option<u32>,
 }
 
+const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+const IOS_UA: &str = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const ANDROID_UA: &str = "com.google.android.youtube/21.26.364 (Linux; U; Android 14) gzip";
+const TV_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+
+/// Ordered InnerTube client profiles.
+/// `VISIONOS` (1.02) is #1 because it requires zero PoToken and serves full 100%
+/// unthrottled `itag=251` Opus / `itag=140` AAC streams past 1 MiB.
 const CLIENT_PROFILES: &[InnerTubeClientProfile] = &[
+    InnerTubeClientProfile {
+        name: "VISIONOS",
+        client_name: "VISIONOS",
+        client_version: "1.02",
+        user_agent: VISIONOS_UA,
+        client_header_id: "101",
+        device_make: Some("Apple"),
+        device_model: Some("RealityDevice17,1"),
+        os_name: Some("visionOS"),
+        os_version: Some("26.5.23O471"),
+        android_sdk_version: None,
+    },
     InnerTubeClientProfile {
         name: "ANDROID_VR",
         client_name: "ANDROID_VR",
-        client_version: "1.61.48",
-        user_agent: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        client_version: "1.65.10",
+        user_agent: ANDROID_VR_UA,
         client_header_id: "28",
+        device_make: Some("Oculus"),
+        device_model: Some("Quest 3"),
+        os_name: Some("Android"),
+        os_version: Some("12L"),
+        android_sdk_version: Some(32),
     },
     InnerTubeClientProfile {
         name: "IOS",
         client_name: "IOS",
-        client_version: "20.10.4",
-        user_agent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        client_version: "21.26.4",
+        user_agent: IOS_UA,
         client_header_id: "5",
+        device_make: Some("Apple"),
+        device_model: Some("iPhone16,2"),
+        os_name: Some("iPhone"),
+        os_version: Some("18.3.2.22D82"),
+        android_sdk_version: None,
     },
     InnerTubeClientProfile {
         name: "ANDROID",
         client_name: "ANDROID",
-        client_version: "20.10.38",
-        user_agent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+        client_version: "21.26.364",
+        user_agent: ANDROID_UA,
         client_header_id: "3",
+        device_make: None,
+        device_model: None,
+        os_name: Some("Android"),
+        os_version: Some("14"),
+        android_sdk_version: Some(34),
     },
     InnerTubeClientProfile {
         name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
         client_name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
         client_version: "2.0",
-        user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        user_agent: TV_UA,
         client_header_id: "85",
+        device_make: None,
+        device_model: None,
+        os_name: None,
+        os_version: None,
+        android_sdk_version: None,
     },
 ];
 
-const COOLDOWN_DURATION: Duration = Duration::from_secs(300); // 5 min per-client cooldown
+/// Returns the matching User-Agent for `googlevideo.com` requests so the CDN
+/// sees the same client UA that resolved the stream URL.
+pub fn user_agent_for_backend(backend: &str) -> &'static str {
+    CLIENT_PROFILES
+        .iter()
+        .find(|p| p.name == backend)
+        .map(|p| p.user_agent)
+        .unwrap_or(VISIONOS_UA)
+}
+
+const COOLDOWN_DURATION: Duration = Duration::from_secs(30); // Short cooldown on transient/429 only
+const VISITOR_TTL: Duration = Duration::from_secs(6 * 3600);
+
+#[derive(Clone)]
+struct VisitorSession {
+    visitor_data: String,
+    api_key: Option<String>,
+    fetched_at: Instant,
+}
 
 #[derive(Deserialize)]
 struct PlayerResponse {
+    #[serde(rename = "playabilityStatus")]
+    playability_status: Option<PlayabilityStatus>,
     #[serde(rename = "streamingData")]
     streaming_data: Option<StreamingData>,
+}
+
+#[derive(Deserialize)]
+struct PlayabilityStatus {
+    status: Option<String>,
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,12 +149,27 @@ struct AdaptiveFormat {
     loudness_db: Option<f32>,
 }
 
+/// Extracts a quoted JSON string field like `"VISITOR_DATA":"..."` without pulling in regex.
+fn extract_json_str_field(html: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = html.find(&needle)? + needle.len();
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    let val = &rest[..end];
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
 /// Pure-Rust, connection-pooled InnerTube `/youtubei/v1/player` fast-path resolver.
 /// Resolves direct un-ciphered audio streams in ~150-350 ms with zero subprocess spawn.
-/// 100% platform-agnostic (powers both Windows desktop and future Android M3).
+/// 100% platform-agnostic (powers both Windows desktop and Android).
 pub struct InnerTubeFastResolver {
     http: Client,
-    cooldowns: Mutex<[Option<Instant>; 4]>,
+    cooldowns: Mutex<[Option<Instant>; 5]>,
+    visitor: RwLock<Option<VisitorSession>>,
 }
 
 impl Default for InnerTubeFastResolver {
@@ -96,12 +184,13 @@ impl InnerTubeFastResolver {
             .gzip(true)
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(6))
             .build()
             .unwrap_or_else(|_| Client::new());
         Self {
             http,
-            cooldowns: Mutex::new([None, None, None, None]),
+            cooldowns: Mutex::new([None; 5]),
+            visitor: RwLock::new(None),
         }
     }
 
@@ -111,8 +200,88 @@ impl InnerTubeFastResolver {
 
     pub fn reset_cooldowns(&self) {
         if let Ok(mut g) = self.cooldowns.lock() {
-            *g = [None, None, None, None];
+            *g = [None; 5];
         }
+    }
+
+    async fn get_visitor_session(&self, video_id: &str, force_refresh: bool) -> Option<VisitorSession> {
+        if !force_refresh {
+            let guard = self.visitor.read().await;
+            if let Some(ref sess) = *guard {
+                if sess.fetched_at.elapsed() < VISITOR_TTL {
+                    return Some(sess.clone());
+                }
+            }
+        }
+
+        // Fetch visitorData + apiKey from watch page (gives full PoToken-free VISIONOS access)
+        let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+        let sess = match self
+            .http
+            .get(&watch_url)
+            .header("User-Agent", VISIONOS_UA)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(html) = resp.text().await {
+                    extract_json_str_field(&html, "VISITOR_DATA").map(|vd| VisitorSession {
+                        visitor_data: vd,
+                        api_key: extract_json_str_field(&html, "INNERTUBE_API_KEY"),
+                        fetched_at: Instant::now(),
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        // Fallback to lightweight visitor_id endpoint if watch page was blocked
+        let sess = match sess {
+            Some(s) => Some(s),
+            None => self.fetch_visitor_id_api().await,
+        };
+
+        if let Some(ref s) = sess {
+            let mut guard = self.visitor.write().await;
+            *guard = Some(s.clone());
+        }
+        sess
+    }
+
+    async fn fetch_visitor_id_api(&self) -> Option<VisitorSession> {
+        let body = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "VISIONOS",
+                    "clientVersion": "1.02",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        let resp = self
+            .http
+            .post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+            .header("User-Agent", VISIONOS_UA)
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
+        let val: serde_json::Value = resp.json().await.ok()?;
+        let vd = val
+            .get("responseContext")
+            .and_then(|r| r.get("visitorData"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        Some(VisitorSession {
+            visitor_data: vd,
+            api_key: None,
+            fetched_at: Instant::now(),
+        })
     }
 
     pub async fn resolve_direct(
@@ -129,6 +298,7 @@ impl InnerTubeFastResolver {
         prefer_opus: bool,
         excluded_backends: &[String],
     ) -> Result<ResolvedStream, CoreError> {
+        let mut session = self.get_visitor_session(video_id, false).await;
         let mut last_err = String::from("all InnerTube fast-path clients on cooldown");
         for (idx, profile) in CLIENT_PROFILES.iter().enumerate() {
             if excluded_backends.iter().any(|b| b == profile.name) {
@@ -144,12 +314,29 @@ impl InnerTubeFastResolver {
                 continue;
             }
 
-            match self.try_profile(profile, video_id, prefer_opus).await {
+            match self.try_profile(profile, video_id, prefer_opus, session.as_ref()).await {
                 Ok(stream) => return Ok(stream),
-                Err(e) => {
-                    last_err = format!("{}: {e}", profile.name);
-                    if let Ok(mut g) = self.cooldowns.lock() {
-                        g[idx] = Some(Instant::now() + COOLDOWN_DURATION);
+                Err((err_msg, should_cooldown, refresh_visitor)) => {
+                    tracing::info!(
+                        "InnerTube {} failed for {video_id}: {err_msg}",
+                        profile.name
+                    );
+                    last_err = format!("{}: {err_msg}", profile.name);
+                    if refresh_visitor {
+                        if let Some(fresh) = self.get_visitor_session(video_id, true).await {
+                            session = Some(fresh.clone());
+                            if let Ok(stream) = self
+                                .try_profile(profile, video_id, prefer_opus, Some(&fresh))
+                                .await
+                            {
+                                return Ok(stream);
+                            }
+                        }
+                    }
+                    if should_cooldown {
+                        if let Ok(mut g) = self.cooldowns.lock() {
+                            g[idx] = Some(Instant::now() + COOLDOWN_DURATION);
+                        }
                     }
                 }
             }
@@ -157,51 +344,113 @@ impl InnerTubeFastResolver {
         Err(CoreError::StreamUnavailable(last_err))
     }
 
+    /// Returns `(error_message, should_cooldown_client, should_refresh_visitor_data)`.
     async fn try_profile(
         &self,
         p: &InnerTubeClientProfile,
         video_id: &str,
         prefer_opus: bool,
-    ) -> Result<ResolvedStream, String> {
+        session: Option<&VisitorSession>,
+    ) -> Result<ResolvedStream, (String, bool, bool)> {
+        let mut client_obj = serde_json::json!({
+            "clientName": p.client_name,
+            "clientVersion": p.client_version,
+            "userAgent": p.user_agent,
+            "hl": "en",
+            "gl": "US"
+        });
+        if let Some(map) = client_obj.as_object_mut() {
+            if let Some(v) = p.device_make {
+                map.insert("deviceMake".into(), v.into());
+            }
+            if let Some(v) = p.device_model {
+                map.insert("deviceModel".into(), v.into());
+            }
+            if let Some(v) = p.os_name {
+                map.insert("osName".into(), v.into());
+            }
+            if let Some(v) = p.os_version {
+                map.insert("osVersion".into(), v.into());
+            }
+            if let Some(v) = p.android_sdk_version {
+                map.insert("androidSdkVersion".into(), v.into());
+            }
+            if let Some(s) = session {
+                map.insert("visitorData".into(), s.visitor_data.clone().into());
+            }
+        }
+
         let body = serde_json::json!({
             "videoId": video_id,
             "context": {
-                "client": {
-                    "clientName": p.client_name,
-                    "clientVersion": p.client_version,
-                    "hl": "en",
-                    "gl": "US"
-                }
+                "client": client_obj
             },
             "contentCheckOk": true,
             "racyCheckOk": true
         });
 
-        let resp = self
+        let endpoint = match session.and_then(|s| s.api_key.as_deref()) {
+            Some(key) => format!("https://www.youtube.com/youtubei/v1/player?prettyPrint=false&key={key}"),
+            None => "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".to_string(),
+        };
+
+        let mut req = self
             .http
-            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .post(&endpoint)
             .header("User-Agent", p.user_agent)
             .header("X-YouTube-Client-Name", p.client_header_id)
-            .header("X-YouTube-Client-Version", p.client_version)
+            .header("X-YouTube-Client-Version", p.client_version);
+        if let Some(s) = session {
+            req = req.header("X-Goog-Visitor-Id", &s.visitor_data);
+        }
+
+        let resp = req
             .json(&body)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| (e.to_string(), true, false))?;
 
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status()));
+        let status = resp.status();
+        if !status.is_success() {
+            let cooldown = status.as_u16() == 429 || status.as_u16() == 403;
+            return Err((format!("HTTP {status}"), cooldown, false));
         }
 
-        let parsed: PlayerResponse = resp.json().await.map_err(|e| e.to_string())?;
+        let parsed: PlayerResponse = resp
+            .json()
+            .await
+            .map_err(|e| (e.to_string(), false, false))?;
+        let play_status = parsed
+            .playability_status
+            .as_ref()
+            .and_then(|ps| ps.status.as_deref())
+            .unwrap_or("UNKNOWN");
+        let play_reason = parsed
+            .playability_status
+            .as_ref()
+            .and_then(|ps| ps.reason.as_deref())
+            .unwrap_or("");
         let formats = parsed
             .streaming_data
             .and_then(|s| s.adaptive_formats)
             .unwrap_or_default();
 
-        let mut stream = pick_best_audio_format(&formats, video_id, prefer_opus)
-            .ok_or_else(|| "no direct audio format (JS challenge or unavailable)".to_string())?;
-        stream.source_backend = p.name;
-        Ok(stream)
+        match pick_best_audio_format(&formats, video_id, prefer_opus) {
+            Some(mut stream) => {
+                stream.source_backend = p.name;
+                Ok(stream)
+            }
+            None => {
+                let is_bot_gate = play_status == "LOGIN_REQUIRED"
+                    || play_reason.to_ascii_lowercase().contains("bot");
+                // Do NOT globally poison a healthy client for a single track's playability error!
+                Err((
+                    format!("playability={play_status} reason={play_reason}"),
+                    false,
+                    is_bot_gate && p.name == "VISIONOS",
+                ))
+            }
+        }
     }
 }
 
@@ -302,11 +551,34 @@ mod tests {
     }
 
     #[test]
-    fn client_profile_names_are_distinct_for_rotation() {
+    fn visionos_is_primary_and_client_profile_names_are_distinct() {
+        assert_eq!(CLIENT_PROFILES[0].name, "VISIONOS");
         let mut seen = std::collections::HashSet::new();
         for p in CLIENT_PROFILES {
             assert!(seen.insert(p.name), "duplicate InnerTube client name: {}", p.name);
         }
-        assert!(seen.len() >= 3, "expected at least 3 distinct fallback clients");
+        assert!(seen.len() >= 4, "expected at least 4 distinct fallback clients");
+    }
+
+    #[test]
+    fn user_agent_matches_backend() {
+        assert_eq!(user_agent_for_backend("VISIONOS"), VISIONOS_UA);
+        assert_eq!(user_agent_for_backend("IOS"), IOS_UA);
+        assert_eq!(user_agent_for_backend("ANDROID"), ANDROID_UA);
+        assert_eq!(user_agent_for_backend("ANDROID_VR"), ANDROID_VR_UA);
+    }
+
+    #[test]
+    fn extract_json_str_field_parses_visitor_and_key() {
+        let sample = r#"{"VISITOR_DATA":"Cgt12345","INNERTUBE_API_KEY":"AIzaSyTestKey"}"#;
+        assert_eq!(
+            extract_json_str_field(sample, "VISITOR_DATA").as_deref(),
+            Some("Cgt12345")
+        );
+        assert_eq!(
+            extract_json_str_field(sample, "INNERTUBE_API_KEY").as_deref(),
+            Some("AIzaSyTestKey")
+        );
+        assert_eq!(extract_json_str_field(sample, "MISSING"), None);
     }
 }

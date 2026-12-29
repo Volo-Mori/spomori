@@ -19,7 +19,6 @@ use crate::ytm::YtmAudioResolver;
 const CHUNK_SIZE: u64 = 64 * 1024; // 64 KiB instant-start sparse chunk unit
 const STEADY_CHUNKS: usize = 4; // Fetch 256 KiB batches after chunk 0 (4x fewer CDN calls)
 const RETRY_BACKOFF_MS: [u64; 3] = [250, 600, 1200];
-const YT_MEDIA_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
 pub const PREWARM_BYTES: u64 = 256 * 1024; // First 256 KiB pre-fetched for next queued track
 
 /// Replaces or appends YouTube's native `&range=start-end` query parameter on `googlevideo.com` URLs.
@@ -124,6 +123,7 @@ struct SharedRangeState {
     chunks_done: Vec<bool>,
     stream_url: String,
     source_backend: String,
+    excluded_backends: Vec<String>,
     content_length: u64,
     mime_type: String,
     promoted: bool,
@@ -209,7 +209,10 @@ pub async fn prewarm_first_bytes(
         .timeout(Duration::from_secs(6))
         .header(RANGE, format!("bytes=0-{end}"));
     if is_googlevideo_url(&initial.url) {
-        pw_req = pw_req.header(reqwest::header::USER_AGENT, YT_MEDIA_UA);
+        pw_req = pw_req.header(
+            reqwest::header::USER_AGENT,
+            crate::ytm::innertube_fast::user_agent_for_backend(initial.source_backend),
+        );
     }
     let resp = match pw_req.send().await
     {
@@ -337,6 +340,7 @@ impl HttpRangeMediaSource {
             chunks_done,
             stream_url: initial.url,
             source_backend: initial.source_backend.to_string(),
+            excluded_backends: Vec::new(),
             content_length,
             mime_type: initial.mime_type,
             promoted: false,
@@ -386,13 +390,14 @@ impl HttpRangeMediaSource {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
 
-        let (already_done, url, cur_backend, total_len, expected_mime, promoted, full_eof) = {
+        let (already_done, url, cur_backend, mut excluded_backends, total_len, expected_mime, promoted, full_eof) = {
             let st = self.state.lock().unwrap();
             let done = st.promoted || (chunk_idx < st.chunks_done.len() && st.chunks_done[chunk_idx]);
             (
                 done,
                 st.stream_url.clone(),
                 st.source_backend.clone(),
+                st.excluded_backends.clone(),
                 st.content_length,
                 st.mime_type.clone(),
                 st.promoted,
@@ -421,7 +426,6 @@ impl HttpRangeMediaSource {
 
         let mut current_url = url;
         let mut current_backend = cur_backend;
-        let mut excluded_backends: Vec<String> = Vec::new();
         let mut used_query_range = false;
         let mut transient_retries = 0usize;
 
@@ -437,6 +441,7 @@ impl HttpRangeMediaSource {
             };
             let use_header_range = !used_query_range;
             let range_hdr = bounded_range_header(start, batch_bytes, total_len);
+            let media_ua = crate::ytm::innertube_fast::user_agent_for_backend(&current_backend);
             let cancel_poll = self.cancel.clone();
 
             let fetch_res = self.rt.block_on(async move {
@@ -445,7 +450,7 @@ impl HttpRangeMediaSource {
                         .get(&req_url)
                         .timeout(Duration::from_secs(10));
                     if is_googlevideo_url(&req_url) {
-                        req = req.header(reqwest::header::USER_AGENT, YT_MEDIA_UA);
+                        req = req.header(reqwest::header::USER_AGENT, media_ua);
                     }
                     if use_header_range {
                         req = req.header(RANGE, range_hdr);
@@ -600,9 +605,12 @@ impl HttpRangeMediaSource {
                     tracing::debug!("Range header rejected on googlevideo for {}, retrying with &range= query param", self.video_id);
                     continue;
                 }
-                Ok((400 | 403 | 410, _, None)) if excluded_backends.len() < 4 => {
+                Ok((400 | 403 | 410, _, None)) if excluded_backends.len() < 6 => {
                     if !excluded_backends.contains(&current_backend) {
                         excluded_backends.push(current_backend.clone());
+                    }
+                    {
+                        self.state.lock().unwrap().excluded_backends = excluded_backends.clone();
                     }
                     used_query_range = false;
                     transient_retries = 0;
@@ -618,25 +626,36 @@ impl HttpRangeMediaSource {
                     ));
                     match fresh {
                         Ok(s) => {
+                            let cand_backend = s.source_backend.to_string();
                             let mime_ok = s.mime_type == expected_mime
                                 || (s.mime_type.contains("webm") && expected_mime.contains("webm"))
                                 || (s.mime_type.contains("mp4") && expected_mime.contains("mp4"));
                             let len_ok = total_len == 0
                                 || s.content_length.map(|l| l == total_len).unwrap_or(true);
                             if !mime_ok || !len_ok {
-                                excluded_backends.push(s.source_backend.to_string());
+                                tracing::info!(
+                                    "skipping mismatched rotation candidate {cand_backend} for {} (mime={} vs {expected_mime}, len={:?} vs {total_len})",
+                                    self.video_id,
+                                    s.mime_type,
+                                    s.content_length
+                                );
+                                if !excluded_backends.contains(&cand_backend) {
+                                    excluded_backends.push(cand_backend.clone());
+                                }
+                                let mut st = self.state.lock().unwrap();
+                                st.excluded_backends = excluded_backends.clone();
                                 continue;
                             }
                             tracing::info!(
-                                "rotated {} stream: {current_backend} -> {} at offset {start}",
-                                self.video_id,
-                                s.source_backend
+                                "rotated {} stream: {current_backend} -> {cand_backend} at offset {start}",
+                                self.video_id
                             );
                             current_url = s.url.clone();
-                            current_backend = s.source_backend.to_string();
+                            current_backend = cand_backend.clone();
                             let mut st = self.state.lock().unwrap();
                             st.stream_url = s.url;
-                            st.source_backend = current_backend.clone();
+                            st.source_backend = cand_backend;
+                            st.excluded_backends = excluded_backends.clone();
                             continue;
                         }
                         Err(e) => {
@@ -667,7 +686,7 @@ impl HttpRangeMediaSource {
                         self.rt.block_on(tokio::time::sleep(Duration::from_millis(delay)));
                         continue;
                     }
-                    if excluded_backends.len() < 4 {
+                    if excluded_backends.len() < 6 {
                         if !excluded_backends.contains(&current_backend) {
                             excluded_backends.push(current_backend.clone());
                         }
@@ -686,6 +705,7 @@ impl HttpRangeMediaSource {
                                 let mut st = self.state.lock().unwrap();
                                 st.stream_url = s.url;
                                 st.source_backend = current_backend.clone();
+                                st.excluded_backends = excluded_backends.clone();
                                 continue;
                             }
                         }

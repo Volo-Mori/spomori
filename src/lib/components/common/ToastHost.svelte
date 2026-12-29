@@ -4,8 +4,7 @@
 </script>
 
 <div
-  class="fixed right-4 left-4 md:left-auto md:right-5 md:bottom-24 z-[70] flex flex-col items-center md:items-end gap-2 pointer-events-none"
-  style="bottom: calc(132px + max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)));"
+  class="toast-host fixed right-4 left-4 md:left-auto md:right-5 md:bottom-24 z-[70] flex flex-col items-center md:items-end gap-2 pointer-events-none"
 >
   {#each ui.toasts as t (t.id)}
     <div
@@ -27,3 +26,12 @@
     </div>
   {/each}
 </div>
+
+<style>
+  @media (max-width: 767px) {
+    .toast-host {
+      top: calc(12px + max(env(safe-area-inset-top), var(--safe-top, 0px)));
+      bottom: auto;
+    }
+  }
+</style>

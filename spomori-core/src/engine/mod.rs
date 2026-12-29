@@ -1,5 +1,6 @@
 pub mod queue;
 
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
@@ -54,6 +55,64 @@ pub struct PlaybackEngine {
     ban_skip_depth: Arc<AtomicU64>,
     playback_gen: Arc<AtomicU64>,
     active_seek_ctrl: ActiveSeekSlot,
+    dead_video_ids: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+const DEAD_VIDEO_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Pure helper deciding whether a finished cached playback should evict & self-heal.
+#[inline]
+pub(crate) fn should_self_heal_cache(
+    is_local: bool,
+    is_cached_blob: bool,
+    decode_err: bool,
+    decoded_frames: u64,
+    cancelled: bool,
+) -> bool {
+    !is_local && is_cached_blob && !cancelled && (decode_err || decoded_frames == 0)
+}
+
+/// Resolves a stream across a primary candidate plus up to 5 failover candidates,
+/// marking dead IDs so subsequent plays skip unplayable (`LOGIN_REQUIRED`/`403`) uploads.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn resolve_stream_with_failover<R, F, Fut>(
+    initial_vid: Option<String>,
+    mut tried_ids: Vec<String>,
+    mut resolve_fn: R,
+    fetch_failover: F,
+) -> Result<(String, crate::domain::ResolvedStream, bool), String>
+where
+    R: FnMut(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::domain::ResolvedStream, String>> + Send>>,
+    F: FnOnce(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Vec<String>>,
+{
+    let mut last_err = String::from("no playable stream candidates found");
+    if let Some(vid) = initial_vid {
+        if !tried_ids.contains(&vid) {
+            tried_ids.push(vid.clone());
+        }
+        match resolve_fn(vid.clone()).await {
+            Ok(s) => return Ok((vid, s, false)),
+            Err(e) => {
+                last_err = format!("{vid}: {e}");
+            }
+        }
+    }
+
+    let backups = fetch_failover(tried_ids.clone()).await;
+    for cand_vid in backups.into_iter().take(5) {
+        if tried_ids.contains(&cand_vid) {
+            continue;
+        }
+        tried_ids.push(cand_vid.clone());
+        match resolve_fn(cand_vid.clone()).await {
+            Ok(s) => return Ok((cand_vid, s, true)),
+            Err(e) => {
+                last_err = format!("{cand_vid}: {e}");
+            }
+        }
+    }
+    Err(last_err)
 }
 
 struct EngineState {
@@ -166,6 +225,7 @@ impl PlaybackEngine {
             ban_skip_depth: Arc::new(AtomicU64::new(0)),
             playback_gen: Arc::new(AtomicU64::new(0)),
             active_seek_ctrl: Arc::new(Mutex::new(None)),
+            dead_video_ids: Arc::new(Mutex::new(HashMap::new())),
         });
 
         engine.spawn_ticker();
@@ -343,7 +403,7 @@ impl PlaybackEngine {
             PlayerCommand::Next => {
                 let next_uri = {
                     let mut st = self.state.lock().unwrap();
-                    let u = st.queue.advance();
+                    let u = st.queue.advance_manual();
                     st.snapshot.loop_a_ms = None;
                     st.snapshot.loop_b_ms = None;
                     st.snapshot.queue_index = st.queue.current_index;
@@ -935,7 +995,23 @@ impl PlaybackEngine {
         Ok(guard.as_ref().unwrap().clone())
     }
 
+    fn is_video_dead(&self, vid: &str) -> bool {
+        let mut g = self.dead_video_ids.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|_, until| Instant::now() < *until);
+        g.contains_key(vid)
+    }
+
+    fn mark_video_dead(&self, vid: &str) {
+        self.ytm.invalidate_url(vid);
+        let mut g = self.dead_video_ids.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(vid.to_string(), Instant::now() + DEAD_VIDEO_TTL);
+    }
+
     fn start_track_by_uri(self: &Arc<Self>, track_uri: String, start_ms: u64) {
+        self.start_track_by_uri_opts(track_uri, start_ms, false);
+    }
+
+    fn start_track_by_uri_opts(self: &Arc<Self>, track_uri: String, start_ms: u64, skip_cache: bool) {
         let t_start = Instant::now();
         self.cancel_current_decode();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1024,16 +1100,19 @@ impl PlaybackEngine {
                 let p = std::path::PathBuf::from(&track.source_id);
                 let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                 Some((p, ext))
+            } else if skip_cache {
+                None
             } else {
                 engine.cache.lookup_audio_file(&track.uri).ok().flatten()
             };
+            let is_cached_blob = !is_local && cached_file.is_some();
             let t_cache_lookup_ms = t_cache_start.elapsed().as_millis() as u64;
 
             let mut t_yt_match_ms = 0u64;
             let (video_id, stream_opt) = if let Some((path, mime)) = cached_file {
                 (None, Some((path, mime)))
             } else {
-                // 2. Smart match (ISRC -> ATV -> duration/variant guard)
+                // 2. Smart match (SQLite override -> ISRC -> ATV -> duration/variant guard)
                 let t_match_start = Instant::now();
                 let matched = match engine.matcher.resolve_or_match(&track).await {
                     Ok(m) => {
@@ -1102,15 +1181,90 @@ impl PlaybackEngine {
             // so Handle::block_on NEVER panics inside a Tokio worker!
             let mut t_resolve_ms = 0u64;
             let remote_resolved = if stream_opt.is_none() {
-                let Some(vid) = video_id else {
+                let Some(primary_vid) = video_id else {
                     engine.handle_playback_failure("Missing matched video id".into());
                     return;
                 };
                 let t_res_start = Instant::now();
-                match engine.ytm.resolve_stream(&vid, prefer_opus).await {
-                    Ok(s) => {
+                let mut dead_exclude: Vec<String> = engine
+                    .dead_video_ids
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .filter(|(_, until)| Instant::now() < **until)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                let initial_cand = if engine.is_video_dead(&primary_vid) {
+                    None
+                } else {
+                    Some(primary_vid.clone())
+                };
+                let failover_map = Arc::new(Mutex::new(HashMap::<String, crate::domain::TrackMatch>::new()));
+                let fm_cb = failover_map.clone();
+                let eng_res = engine.clone();
+                let eng_fo = engine.clone();
+                let track_fo = track.clone();
+                let fo_res = resolve_stream_with_failover(
+                    initial_cand,
+                    std::mem::take(&mut dead_exclude),
+                    move |cand_id| {
+                        let ytm_c = eng_res.ytm.clone();
+                        let eng_m = eng_res.clone();
+                        Box::pin(async move {
+                            match ytm_c.resolve_stream(&cand_id, prefer_opus).await {
+                                Ok(s) => Ok(s),
+                                Err(e) => {
+                                    tracing::warn!(
+                                        target: "spomori::failover",
+                                        video_id = %cand_id,
+                                        error = %e,
+                                        "candidate stream unavailable; marking dead for failover"
+                                    );
+                                    eng_m.mark_video_dead(&cand_id);
+                                    Err(e.to_string())
+                                }
+                            }
+                        })
+                    },
+                    move |exclude| async move {
+                        let cands = eng_fo
+                            .matcher
+                            .get_failover_candidates(&track_fo, &exclude, 5)
+                            .await
+                            .unwrap_or_default();
+                        let mut ids = Vec::with_capacity(cands.len());
+                        let mut map = fm_cb.lock().unwrap_or_else(|e| e.into_inner());
+                        for m in cands {
+                            ids.push(m.ytm_video_id.clone());
+                            map.insert(m.ytm_video_id.clone(), m);
+                        }
+                        ids
+                    },
+                )
+                .await;
+
+                match fo_res {
+                    Ok((winner_vid, stream, used_failover)) => {
                         t_resolve_ms = t_res_start.elapsed().as_millis() as u64;
-                        Some(s)
+                        if used_failover || winner_vid != primary_vid {
+                            tracing::info!(
+                                target: "spomori::failover",
+                                track_uri = %track.uri,
+                                old_video_id = %primary_vid,
+                                new_video_id = %winner_vid,
+                                "failover succeeded; updating cached match"
+                            );
+                            let _ = engine.matcher.clear_match(&track.uri);
+                            if let Some(m) = failover_map.lock().unwrap_or_else(|e| e.into_inner()).remove(&winner_vid) {
+                                let _ = engine.matcher.save_verified_match(&m);
+                                let _ = engine.events.send(PlayerEvent::MatchResolved {
+                                    track_uri: track.uri.clone(),
+                                    ytm_video_id: m.ytm_video_id,
+                                    confidence: m.confidence,
+                                });
+                            }
+                        }
+                        Some(stream)
                     }
                     Err(e) => {
                         engine.handle_playback_failure(format!("Stream resolve failed: {e}"));
@@ -1162,9 +1316,11 @@ impl PlaybackEngine {
 
             let track_uri_clone = track.uri.clone();
             let seek_uri = track.uri.clone();
+            let heal_uri = track.uri.clone();
             let ttfa_uri = track.uri.clone();
             let track_rg = track.replaygain_db;
             let cache_clone = engine.cache.clone();
+            let cache_heal = engine.cache.clone();
             let ytm_clone = engine.ytm.clone();
             let http_clone = engine.http.clone();
             let rt_clone = engine.rt.clone();
@@ -1177,6 +1333,7 @@ impl PlaybackEngine {
             let cancel_seek = cancel_dec.clone();
             let dur_seek = dur_out.clone();
             let dec_frames_ttfa = dec_frames.clone();
+            let dec_frames_heal = dec_frames.clone();
             let cancel_ttfa = cancel_dec.clone();
 
             // Dedicated OS thread: acquires deck mutex ONLY after previous cancelled decoder exits,
@@ -1408,8 +1565,33 @@ impl PlaybackEngine {
                         }
                     },
                 );
-                if let Err(err) = res {
-                    tracing::warn!("decode finished with error: {err}");
+                let decode_err = match &res {
+                    Ok(()) => false,
+                    Err(err) => {
+                        tracing::warn!("decode finished with error: {err}");
+                        true
+                    }
+                };
+                if should_self_heal_cache(
+                    is_local,
+                    is_cached_blob,
+                    decode_err,
+                    dec_frames_heal.load(Ordering::Acquire),
+                    cancel_dec.load(Ordering::Acquire),
+                ) {
+                    tracing::warn!(
+                        target: "spomori::cache",
+                        track_uri = %heal_uri,
+                        "corrupted cached audio detected; evicting and re-streaming"
+                    );
+                    let _ = cache_heal.evict_audio_file(&heal_uri);
+                    let eng_heal = eng_err.clone();
+                    let uri_h = heal_uri.clone();
+                    let resume_ms = eng_err.snapshot().position_ms;
+                    eng_err.rt.spawn(async move {
+                        eng_heal.start_track_by_uri_opts(uri_h, resume_ms, true);
+                    });
+                    return;
                 }
                 if !cancel_dec.load(Ordering::Acquire) {
                     if active_deck_idx == 0 {
@@ -1639,18 +1821,31 @@ impl PlaybackEngine {
                     };
                     *engine.standby_track_uri.lock().unwrap() = None;
                     if let Some(nt) = next_track {
-                        engine.active_duration_ms.store(nt.duration_ms, Ordering::Relaxed);
+                        let epoch = engine.playback_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                        let nt_uri = nt.uri.clone();
+                        let nt_dur = nt.duration_ms;
+                        engine.active_duration_ms.store(nt_dur, Ordering::Relaxed);
                         engine.media_controls.set_metadata(&nt, None);
                         {
                             let mut st = engine.state.lock().unwrap();
                             st.snapshot.current_track = Some(nt);
                             st.snapshot.position_ms = 0;
+                            st.snapshot.playback_gen = epoch;
+                            st.active_last_tick_pos_ms = Some(0);
                             st.snapshot.loop_a_ms = None;
                             st.snapshot.loop_b_ms = None;
                         }
                         engine.persist_queue();
                         engine.emit_queue();
                         engine.emit_state();
+                        let _ = engine.events.send(PlayerEvent::Tick {
+                            position_ms: 0,
+                            duration_ms: nt_dur,
+                            buffered_ms: 0,
+                            is_playing: true,
+                            playback_gen: epoch,
+                            track_uri: nt_uri,
+                        });
                     }
                     continue;
                 }
@@ -1662,19 +1857,24 @@ impl PlaybackEngine {
                 let finished = sink.telemetry.deck_a_finished.swap(false, Ordering::AcqRel)
                     || sink.telemetry.deck_b_finished.swap(false, Ordering::AcqRel);
                 if finished {
-                    let pause_eot = {
+                    let (pause_eot, repeat_one, repeat_uri) = {
                         let mut st = engine.state.lock().unwrap();
                         if st.sleep_end_of_track {
                             st.sleep_end_of_track = false;
                             st.snapshot.sleep_timer_active = false;
                             st.snapshot.sleep_timer_end_of_track = false;
-                            true
+                            (true, false, None)
+                        } else if st.queue.repeat_mode == crate::domain::RepeatMode::One {
+                            (false, true, st.queue.current().map(|e| e.track_uri.clone()))
                         } else {
-                            false
+                            (false, false, None)
                         }
                     };
                     if pause_eot {
                         let _ = engine.dispatch(PlayerCommand::Pause);
+                    } else if repeat_one && let Some(u) = repeat_uri {
+                        engine.flush_active_play_history(true);
+                        engine.start_track_by_uri(u, 0);
                     } else {
                         let _ = engine.dispatch(PlayerCommand::Next);
                     }
@@ -1713,5 +1913,81 @@ impl PlaybackEngine {
             entries,
             current_index,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::ResolvedStream;
+
+    fn fake_stream(vid: &str) -> ResolvedStream {
+        ResolvedStream {
+            video_id: vid.into(),
+            url: format!("https://rr1.googlevideo.com/{vid}"),
+            mime_type: "audio/webm".into(),
+            content_length: Some(1_000_000),
+            bitrate_kbps: 128,
+            itag: Some(251),
+            loudness_db: None,
+            expires_at_unix_ms: i64::MAX,
+            source_backend: "VISIONOS",
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_candidate_failover_skips_dead_id_and_uses_backup() {
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let calls_cb = calls.clone();
+        let (winner, stream, used_failover) = resolve_stream_with_failover(
+            Some("K8v_DaCcORQ".into()),
+            vec![],
+            move |vid| {
+                let c = calls_cb.clone();
+                Box::pin(async move {
+                    c.lock().unwrap().push(vid.clone());
+                    if vid == "K8v_DaCcORQ" {
+                        Err("LOGIN_REQUIRED".into())
+                    } else {
+                        Ok(fake_stream(&vid))
+                    }
+                })
+            },
+            |excluded| async move {
+                assert!(excluded.contains(&"K8v_DaCcORQ".to_string()));
+                vec!["K8v_DaCcORQ".into(), "nQC0f_kraIw".into(), "dX3k_QDnzHE".into()]
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner, "nQC0f_kraIw");
+        assert_eq!(stream.video_id, "nQC0f_kraIw");
+        assert!(used_failover);
+        assert_eq!(*calls.lock().unwrap(), vec!["K8v_DaCcORQ", "nQC0f_kraIw"]);
+    }
+
+    #[test]
+    fn corrupted_cache_triggers_self_heal_eviction() {
+        assert!(should_self_heal_cache(false, true, true, 128, false));
+        assert!(should_self_heal_cache(false, true, false, 0, false));
+        assert!(!should_self_heal_cache(true, true, true, 0, false));
+        assert!(!should_self_heal_cache(false, false, true, 0, false));
+        assert!(!should_self_heal_cache(false, true, true, 0, true));
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let cache = UnifiedCacheManager::new(db, dir.path().join("cache")).unwrap();
+        let (rel, full) = cache.audio_blob_path("spotify:track:corrupt", "webm");
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, b"not-a-valid-webm").unwrap();
+        cache
+            .register_audio_file("spotify:track:corrupt", &rel, "audio/webm", 16, false, 10_000_000)
+            .unwrap();
+        assert!(cache.lookup_audio_file("spotify:track:corrupt").unwrap().is_some());
+
+        assert!(cache.evict_audio_file("spotify:track:corrupt").unwrap());
+        assert!(!full.exists());
+        assert!(cache.lookup_audio_file("spotify:track:corrupt").unwrap().is_none());
     }
 }

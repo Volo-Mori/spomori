@@ -41,7 +41,7 @@
   let dlPct = $derived(dlProg && dlProg.total > 0 ? Math.min(100, Math.round((dlProg.completed / dlProg.total) * 100)) : 0);
 
   // Render 100% of tracks cleanly in batches so Peace (146) & Liked Songs (172) NEVER truncate at 60!
-  async function loadAllTracks(reqScope: TrackScope, q: string) {
+  async function loadAllTracks(reqScope: TrackScope, q: string, allowForceHydrate = true) {
     loading = true;
     const all: Track[] = [];
     let offset = 0;
@@ -61,6 +61,20 @@
         all.push(...page.items);
         offset += page.items.length;
         if (page.items.length === 0 || offset >= total) break;
+      }
+      if (
+        allowForceHydrate &&
+        !q.trim() &&
+        all.length === 0 &&
+        reqScope.kind === "playlist" &&
+        reqScope.uri.startsWith("spotify:playlist:")
+      ) {
+        try {
+          const fresh = await api.getPlaylistDetail(reqScope.uri, true);
+          if (uri === reqScope.uri) summary = fresh;
+          await loadAllTracks(reqScope, q, false);
+          return;
+        } catch {}
       }
       totalCount = total;
       tracks = all;

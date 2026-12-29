@@ -74,6 +74,18 @@ impl UnifiedCacheManager {
         self.db.write(|conn| cache_repo::set_pin(conn, &key, pinned))
     }
 
+    /// Deletes a corrupted cached audio blob from both SQLite and disk so playback self-heals.
+    pub fn evict_audio_file(&self, track_uri: &str) -> Result<bool, CoreError> {
+        let key = Self::audio_key(track_uri);
+        let rel = self.db.write(|conn| cache_repo::delete_blob(conn, &key))?;
+        if let Some(rel_path) = rel {
+            let full = self.cache_dir.join(rel_path);
+            let _ = std::fs::remove_file(full);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn save_artwork(&self, url: &str, mime: &str, bytes: &[u8]) -> Result<Option<String>, CoreError> {
         let mut hasher = Sha256::new();
         hasher.update(url.as_bytes());

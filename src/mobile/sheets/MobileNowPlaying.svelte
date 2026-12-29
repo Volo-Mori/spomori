@@ -183,14 +183,18 @@
 
       <!-- Transport Controls -->
       <div class="px-6 mt-4 flex items-center justify-between">
-        <button onclick={() => void sendCmd({ type: "setShuffle", enabled: !snap.shuffle })} class="p-2 cursor-pointer {snap.shuffle ? 'text-[#1db954]' : 'text-white/85'}" aria-label="Shuffle"><Shuffle class="w-[22px] h-[22px]" /></button>
-        <button onclick={() => void sendCmd({ type: "previous" })} class="p-2 text-white cursor-pointer" aria-label="Previous"><SkipBack class="w-8 h-8 fill-white" /></button>
-        <button onclick={() => void sendCmd({ type: "togglePlayPause" })} class="w-[64px] h-[64px] rounded-full bg-white text-black flex items-center justify-center shadow-xl active:scale-95 transition-transform cursor-pointer" aria-label={isPlaying ? "Pause" : "Play"}>
+        <button onclick={() => { haptic(); void sendCmd({ type: "setShuffle", enabled: !snap.shuffle }); }} class="relative p-2 cursor-pointer active:scale-90 transition-transform {snap.shuffle ? 'text-[#1db954]' : 'text-white/85'}" aria-label="Shuffle">
+          <Shuffle class="w-[22px] h-[22px]" />
+          {#if snap.shuffle}<span class="w-1 h-1 rounded-full bg-[#1db954] absolute bottom-0.5 left-1/2 -translate-x-1/2"></span>{/if}
+        </button>
+        <button onclick={() => { haptic(); void sendCmd({ type: "previous" }); }} class="p-2 text-white cursor-pointer active:scale-90 transition-transform" aria-label="Previous"><SkipBack class="w-8 h-8 fill-white" /></button>
+        <button onclick={() => { haptic(); void sendCmd({ type: "togglePlayPause" }); }} class="w-[64px] h-[64px] rounded-full bg-white text-black flex items-center justify-center shadow-xl active:scale-95 transition-transform cursor-pointer" aria-label={isPlaying ? "Pause" : "Play"}>
           {#if isPlaying}<Pause class="w-7 h-7 fill-black" />{:else}<Play class="w-7 h-7 fill-black ml-0.5" />{/if}
         </button>
-        <button onclick={() => void sendCmd({ type: "next" })} class="p-2 text-white cursor-pointer" aria-label="Next"><SkipForward class="w-8 h-8 fill-white" /></button>
-        <button onclick={() => void sendCmd({ type: "setRepeat", mode: snap.repeatMode === "off" ? "all" : snap.repeatMode === "all" ? "one" : "off" })} class="p-2 cursor-pointer {snap.repeatMode !== 'off' ? 'text-[#1db954]' : 'text-white/85'}" aria-label="Repeat">
+        <button onclick={() => { haptic(); void sendCmd({ type: "next" }); }} class="p-2 text-white cursor-pointer active:scale-90 transition-transform" aria-label="Next"><SkipForward class="w-8 h-8 fill-white" /></button>
+        <button onclick={() => { haptic(); void sendCmd({ type: "setRepeat", mode: snap.repeatMode === "off" ? "all" : snap.repeatMode === "all" ? "one" : "off" }); }} class="relative p-2 cursor-pointer active:scale-90 transition-transform {snap.repeatMode !== 'off' ? 'text-[#1db954]' : 'text-white/85'}" aria-label="Repeat ({snap.repeatMode})">
           {#if snap.repeatMode === "one"}<Repeat1 class="w-[22px] h-[22px]" />{:else}<Repeat class="w-[22px] h-[22px]" />{/if}
+          {#if snap.repeatMode !== "off"}<span class="w-1 h-1 rounded-full bg-[#1db954] absolute bottom-0.5 left-1/2 -translate-x-1/2"></span>{/if}
         </button>
       </div>
 

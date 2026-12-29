@@ -145,5 +145,10 @@
   <MobileSleepSheet open={sleepOpen} onclose={() => (sleepOpen = false)} />
   <MobileQueueSheet open={queueOpen} onclose={() => (queueOpen = false)} />
   <MobileTrackMenu />
+  {#if ui.fixMatchTrack}
+    {#await import("../lib/components/modals/FixMatchModal.svelte") then { default: FixMatchModal }}
+      <FixMatchModal />
+    {/await}
+  {/if}
   <ToastHost />
 </div>

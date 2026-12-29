@@ -7,9 +7,13 @@
   import SafeArt from "../components/SafeArt.svelte";
 
   let chip = $state<"all" | "playlists" | "artists" | "albums" | "downloaded">("all");
+  let sortAsc = $state(false);
   let creating = $state(false);
   let draft = $state("");
   let initial = $derived((library.auth.userName?.trim()?.[0] ?? "").toUpperCase());
+  let sortedPlaylists = $derived(sortAsc ? [...library.playlists].sort((a, b) => a.name.localeCompare(b.name)) : library.playlists);
+  let sortedArtists = $derived(sortAsc ? [...library.followedArtists].sort((a, b) => a.name.localeCompare(b.name)) : library.followedArtists);
+  let sortedAlbums = $derived(sortAsc ? [...library.savedAlbums].sort((a, b) => a.name.localeCompare(b.name)) : library.savedAlbums);
 
   async function createPlaylist() {
     const name = draft.trim();
@@ -77,10 +81,10 @@
   </div>
 
   <!-- Sort bar -->
-  <div class="px-4 py-2 flex items-center gap-2 text-[13px] font-semibold text-white">
+  <button onclick={() => (sortAsc = !sortAsc)} class="px-4 py-2 flex items-center gap-2 text-[13px] font-semibold text-white cursor-pointer">
     <ArrowDownUp class="w-4 h-4" />
-    <span>Recents</span>
-  </div>
+    <span>{sortAsc ? "A–Z" : "Recents"}</span>
+  </button>
 
   <div class="px-4 space-y-3 pt-1">
     {#if chip === "all" || chip === "playlists"}
@@ -108,7 +112,7 @@
     {/if}
 
     {#if chip === "all" || chip === "playlists"}
-      {#each library.playlists as pl (pl.uri)}
+      {#each sortedPlaylists as pl (pl.uri)}
         <button onclick={() => navigate({ view: "playlist", uri: pl.uri })} class="w-full flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform">
           <SafeArt src={pl.artworkUrl} alt={pl.name} className="w-[64px] h-[64px]" />
           <div class="min-w-0">
@@ -120,7 +124,7 @@
     {/if}
 
     {#if chip === "all" || chip === "artists"}
-      {#each library.followedArtists as ar (ar.uri)}
+      {#each sortedArtists as ar (ar.uri)}
         <button onclick={() => navigate({ view: "artist", uri: ar.uri })} class="w-full flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform">
           <SafeArt src={ar.artworkUrl} alt={ar.name} rounded="rounded-full" className="w-[64px] h-[64px]" />
           <div class="min-w-0">
@@ -132,7 +136,7 @@
     {/if}
 
     {#if chip === "all" || chip === "albums"}
-      {#each library.savedAlbums as al (al.uri)}
+      {#each sortedAlbums as al (al.uri)}
         <button onclick={() => navigate({ view: "album", uri: al.uri })} class="w-full flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform">
           <SafeArt src={al.artworkUrl} alt={al.name} className="w-[64px] h-[64px]" />
           <div class="min-w-0">

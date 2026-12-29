@@ -89,6 +89,19 @@ pub fn set_pin(conn: &Connection, cache_key: &str, pinned: bool) -> Result<bool,
     Ok(changed > 0 && pinned)
 }
 
+pub fn delete_blob(conn: &Connection, cache_key: &str) -> Result<Option<String>, CoreError> {
+    let path: Option<String> = conn
+        .query_row(
+            "SELECT file_path FROM cache_blobs WHERE cache_key = ?1",
+            params![cache_key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    conn.execute("DELETE FROM cache_blobs WHERE cache_key = ?1", params![cache_key])?;
+    Ok(path)
+}
+
 pub fn stats(conn: &Connection, budget_bytes: u64) -> Result<CacheStats, CoreError> {
     let (ephemeral, pinned, artwork, pinned_count, cached_count) = conn.query_row(
         "SELECT

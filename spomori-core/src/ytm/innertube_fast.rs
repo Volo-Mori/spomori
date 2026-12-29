@@ -27,10 +27,14 @@ struct InnerTubeClientProfile {
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 const IOS_UA: &str = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const ANDROID_MUSIC_UA: &str = "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip";
 const ANDROID_UA: &str = "com.google.android.youtube/21.26.364 (Linux; U; Android 14) gzip";
 const TV_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+const MWEB_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
-/// Ordered InnerTube client profiles.
+const CLIENT_COUNT: usize = 8;
+
+/// Ordered InnerTube client profiles (Metrolist / NewPipe / yt-dlp 2026 playbook).
 /// `VISIONOS` (1.02) is #1 because it requires zero PoToken and serves full 100%
 /// unthrottled `itag=251` Opus / `itag=140` AAC streams past 1 MiB.
 const CLIENT_PROFILES: &[InnerTubeClientProfile] = &[
@@ -71,6 +75,18 @@ const CLIENT_PROFILES: &[InnerTubeClientProfile] = &[
         android_sdk_version: None,
     },
     InnerTubeClientProfile {
+        name: "ANDROID_MUSIC",
+        client_name: "ANDROID_MUSIC",
+        client_version: "7.27.52",
+        user_agent: ANDROID_MUSIC_UA,
+        client_header_id: "21",
+        device_make: None,
+        device_model: None,
+        os_name: Some("Android"),
+        os_version: Some("14"),
+        android_sdk_version: Some(34),
+    },
+    InnerTubeClientProfile {
         name: "ANDROID",
         client_name: "ANDROID",
         client_version: "21.26.364",
@@ -88,6 +104,30 @@ const CLIENT_PROFILES: &[InnerTubeClientProfile] = &[
         client_version: "2.0",
         user_agent: TV_UA,
         client_header_id: "85",
+        device_make: None,
+        device_model: None,
+        os_name: None,
+        os_version: None,
+        android_sdk_version: None,
+    },
+    InnerTubeClientProfile {
+        name: "WEB_EMBEDDED_PLAYER",
+        client_name: "WEB_EMBEDDED_PLAYER",
+        client_version: "1.20260101.01.00",
+        user_agent: TV_UA,
+        client_header_id: "56",
+        device_make: None,
+        device_model: None,
+        os_name: None,
+        os_version: None,
+        android_sdk_version: None,
+    },
+    InnerTubeClientProfile {
+        name: "MWEB",
+        client_name: "MWEB",
+        client_version: "2.20260101.00.00",
+        user_agent: MWEB_UA,
+        client_header_id: "2",
         device_make: None,
         device_model: None,
         os_name: None,
@@ -185,7 +225,7 @@ fn extract_json_str_field(html: &str, key: &str) -> Option<String> {
 /// 100% platform-agnostic (powers both Windows desktop and Android).
 pub struct InnerTubeFastResolver {
     http: Client,
-    cooldowns: Mutex<[Option<Instant>; 5]>,
+    cooldowns: Mutex<[Option<Instant>; CLIENT_COUNT]>,
     visitor: RwLock<Option<VisitorSession>>,
 }
 
@@ -209,7 +249,7 @@ impl InnerTubeFastResolver {
             .unwrap_or_else(|_| Client::new());
         Self {
             http,
-            cooldowns: Mutex::new([None; 5]),
+            cooldowns: Mutex::new([None; CLIENT_COUNT]),
             visitor: RwLock::new(None),
         }
     }
@@ -220,7 +260,7 @@ impl InnerTubeFastResolver {
 
     pub fn reset_cooldowns(&self) {
         if let Ok(mut g) = self.cooldowns.lock() {
-            *g = [None; 5];
+            *g = [None; CLIENT_COUNT];
         }
     }
 
@@ -643,10 +683,13 @@ mod tests {
 
     #[test]
     fn user_agent_matches_backend() {
+        assert_eq!(CLIENT_PROFILES.len(), CLIENT_COUNT);
         assert_eq!(user_agent_for_backend("VISIONOS"), VISIONOS_UA);
         assert_eq!(user_agent_for_backend("IOS"), IOS_UA);
         assert_eq!(user_agent_for_backend("ANDROID"), ANDROID_UA);
         assert_eq!(user_agent_for_backend("ANDROID_VR"), ANDROID_VR_UA);
+        assert_eq!(user_agent_for_backend("ANDROID_MUSIC"), ANDROID_MUSIC_UA);
+        assert_eq!(user_agent_for_backend("MWEB"), MWEB_UA);
     }
 
     #[test]

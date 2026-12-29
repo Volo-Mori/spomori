@@ -183,6 +183,12 @@ impl PlayQueue {
     }
 
     pub fn lookahead(&self, count: usize) -> Vec<String> {
+        if self.repeat_mode == RepeatMode::One {
+            return self
+                .current()
+                .map(|e| vec![e.track_uri.clone(); count])
+                .unwrap_or_default();
+        }
         let mut out = Vec::new();
         for i in 1..=count {
             if let Some(e) = self.entries.get(self.current_index + i) {
@@ -193,6 +199,21 @@ impl PlayQueue {
             }
         }
         out
+    }
+
+    /// Advances on manual user Next skip even when `RepeatMode::One` is active.
+    pub fn advance_manual(&mut self) -> Option<String> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let saved_repeat = self.repeat_mode;
+        if saved_repeat == RepeatMode::One {
+            self.repeat_mode = RepeatMode::All;
+        }
+        let res = self.advance();
+        self.repeat_mode = saved_repeat;
+        self.save_active_to_workspace();
+        res
     }
 
     pub fn advance(&mut self) -> Option<String> {
@@ -469,5 +490,32 @@ mod tests {
         assert_eq!(q.entries.len(), 2);
         assert_eq!(q.current().unwrap().track_uri, t1.uri);
         assert_eq!(q.advance().as_deref(), Some(t3.uri.as_str()));
+    }
+
+    #[test]
+    fn repeat_one_loops_same_track_and_lookahead_and_repeat_all_wraps_to_zero() {
+        let mut q = PlayQueue::default();
+        q.set_context(
+            Some("spotify:playlist:mix".into()),
+            vec!["t:1".into(), "t:2".into(), "t:3".into()],
+            1,
+        );
+        q.repeat_mode = RepeatMode::One;
+
+        // Standby lookahead MUST return current track (never t:3!)
+        assert_eq!(q.lookahead(2), vec!["t:2".to_string(), "t:2".to_string()]);
+        // Auto-EOF advance repeats t:2 endlessly
+        assert_eq!(q.advance().as_deref(), Some("t:2"));
+        assert_eq!(q.current_index, 1);
+        // Manual Next skips to t:3 while keeping RepeatMode::One intact
+        assert_eq!(q.advance_manual().as_deref(), Some("t:3"));
+        assert_eq!(q.current_index, 2);
+        assert_eq!(q.repeat_mode, RepeatMode::One);
+
+        // Repeat All wraps last track (index 2) cleanly back to index 0
+        q.repeat_mode = RepeatMode::All;
+        assert_eq!(q.lookahead(1), vec!["t:1".to_string()]);
+        assert_eq!(q.advance().as_deref(), Some("t:1"));
+        assert_eq!(q.current_index, 0);
     }
 }

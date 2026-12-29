@@ -834,7 +834,7 @@ impl HttpRangeMediaSource {
                     tracing::debug!("Range header rejected on googlevideo for {}, retrying with &range= query param", self.video_id);
                     continue;
                 }
-                Ok((400 | 403 | 410, _, None)) if excluded_backends.len() < 6 => {
+                Ok((400 | 403 | 410, _, None)) if excluded_backends.len() < 8 => {
                     if !excluded_backends.contains(&current_backend) {
                         excluded_backends.push(current_backend.clone());
                     }

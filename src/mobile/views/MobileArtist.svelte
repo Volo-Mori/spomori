@@ -3,7 +3,7 @@
   import { api } from "../../lib/ipc";
   import { player, sendCmd } from "../../lib/stores/player.svelte";
   import { goBack, navigate } from "../../lib/stores/router.svelte";
-  import { ui } from "../../lib/stores/ui.svelte";
+  import { ui, pushToast } from "../../lib/stores/ui.svelte";
   import type { ArtistDetail } from "../../lib/types";
   import SafeArt from "../components/SafeArt.svelte";
 
@@ -14,6 +14,21 @@
   let showAll = $state(false);
   let expandBio = $state(false);
   let scrolled = $state(false);
+  let followed = $state(false);
+
+  function readFollowed(): string[] {
+    try { return JSON.parse(localStorage.getItem("spomori:followed-artists") || "[]"); } catch { return []; }
+  }
+
+  function toggleFollow() {
+    if (!artist) return;
+    const list = readFollowed();
+    const key = artist.name;
+    const next = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+    followed = next.includes(key);
+    try { localStorage.setItem("spomori:followed-artists", JSON.stringify(next)); } catch {}
+    pushToast(followed ? `Following ${key}` : `Unfollowed ${key}`);
+  }
 
   $effect(() => {
     const req = uri;
@@ -22,7 +37,12 @@
     showAll = false;
     expandBio = false;
     scrolled = false;
-    api.getArtistDetail(req).then((d) => { if (uri === req) artist = d; }).catch(() => { if (uri === req) artist = null; }).finally(() => { if (uri === req) loading = false; });
+    api.getArtistDetail(req).then((d) => {
+      if (uri === req) {
+        artist = d;
+        followed = Boolean(d && readFollowed().includes(d.name));
+      }
+    }).catch(() => { if (uri === req) artist = null; }).finally(() => { if (uri === req) loading = false; });
   });
 
   function playAll(shuffle = false) {
@@ -78,7 +98,7 @@
           <div class="text-[13px] text-[#b3b3b3] tabular-nums mb-3">{artist.monthlyListeners.toLocaleString()} monthly listeners</div>
         {/if}
         <div class="flex items-center justify-between">
-          <button onclick={() => navigate({ view: "search", query: artist?.name ?? "" })} class="h-8 px-4 rounded-full border border-white/40 text-xs font-bold text-white cursor-pointer">Follow</button>
+          <button onclick={toggleFollow} class="h-8 px-4 rounded-full border text-xs font-bold cursor-pointer {followed ? 'border-[#1db954] text-[#1db954]' : 'border-white/40 text-white'}">{followed ? "Following" : "Follow"}</button>
           <div class="flex items-center gap-3">
             <button onclick={() => void playAll(true)} class="p-2 text-[#b3b3b3] cursor-pointer" aria-label="Shuffle"><Shuffle class="w-6 h-6" /></button>
             <button onclick={() => void playAll(false)} class="w-[50px] h-[50px] rounded-full bg-[#1db954] text-black flex items-center justify-center shadow-lg cursor-pointer" aria-label="Play"><Play class="w-6 h-6 fill-black ml-0.5" /></button>

@@ -90,7 +90,7 @@
             <span>Crossfade</span>
             <span class="text-[#b3b3b3] tabular-nums">{settings.crossfadeSecs.toFixed(1)}s</span>
           </div>
-          <input type="range" min="0" max="12" step="0.5" value={settings.crossfadeSecs} oninput={(e) => { const v = Number((e.currentTarget as HTMLInputElement).value); if (settings) { void save({ ...settings, crossfadeSecs: v }); void sendCmd({ type: "setCrossfade", seconds: v }); } }} class="sp-range w-full" />
+          <input type="range" min="0" max="12" step="0.5" value={settings.crossfadeSecs} oninput={(e) => { if (settings) settings = { ...settings, crossfadeSecs: Number((e.currentTarget as HTMLInputElement).value) }; }} onchange={(e) => { const v = Number((e.currentTarget as HTMLInputElement).value); if (settings) { void save({ ...settings, crossfadeSecs: v }); void sendCmd({ type: "setCrossfade", seconds: v }); } }} class="sp-range w-full" />
         </div>
 
         <label class="flex items-center justify-between text-[14px] cursor-pointer">

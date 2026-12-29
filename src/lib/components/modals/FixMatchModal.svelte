@@ -90,22 +90,22 @@
         </button>
       </div>
 
-      <div class="flex gap-2 px-5 py-3 border-b border-white/[0.06]">
+      <div class="flex flex-wrap sm:flex-nowrap gap-2 px-3 sm:px-5 py-3 border-b border-white/[0.06]">
         <input
           bind:value={customQuery}
           onkeydown={(e) => e.key === "Enter" && loadCandidates(customQuery)}
           placeholder="Search YouTube Music manually…"
-          class="flex-1 h-9 px-3 rounded-md bg-[#242424] text-sm text-white outline-none"
+          class="min-w-0 flex-1 basis-full sm:basis-auto h-9 px-3 rounded-md bg-[#242424] text-sm text-white outline-none"
         />
         <button
           onclick={() => loadCandidates(customQuery)}
-          class="h-9 px-3 rounded-md bg-[#2a2a2a] hover:bg-[#363636] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+          class="h-9 px-3 rounded-md bg-[#2a2a2a] hover:bg-[#363636] text-xs font-semibold text-white flex items-center gap-1.5 shrink-0 cursor-pointer"
         >
           <Search class="w-3.5 h-3.5" /> Search
         </button>
         <button
           onclick={resetMatch}
-          class="h-9 px-3 rounded-md bg-[#242424] hover:bg-[#303030] text-xs text-[#b3b3b3] flex items-center gap-1 cursor-pointer"
+          class="h-9 px-3 rounded-md bg-[#242424] hover:bg-[#303030] text-xs text-[#b3b3b3] flex items-center gap-1 shrink-0 cursor-pointer"
           title="Clear pinned match"
         >
           <RotateCcw class="w-3.5 h-3.5" /> Reset

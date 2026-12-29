@@ -5,6 +5,11 @@
   let { open, onclose }: { open: boolean; onclose: () => void } = $props();
   let selected = $state("off");
 
+  $effect(() => {
+    if (!player.snapshot.sleepTimerActive) selected = "off";
+    else if (player.snapshot.sleepTimerEndOfTrack) selected = "end";
+  });
+
   function haptic() {
     try { (window as unknown as { SpomoriAndroid?: { haptic?: (k: string) => void } }).SpomoriAndroid?.haptic?.("light"); } catch {}
   }

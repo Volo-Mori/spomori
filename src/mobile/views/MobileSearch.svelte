@@ -2,7 +2,7 @@
   import { MoreVertical, Search, User, X } from "lucide-svelte";
   import { api } from "../../lib/ipc";
   import { library } from "../../lib/stores/library.svelte";
-  import { sendCmd } from "../../lib/stores/player.svelte";
+  import { player, sendCmd } from "../../lib/stores/player.svelte";
   import { navigate } from "../../lib/stores/router.svelte";
   import { ui } from "../../lib/stores/ui.svelte";
   import type { SearchResults } from "../../lib/types";
@@ -12,8 +12,26 @@
   let query = $state("");
   let results = $state<SearchResults | null>(null);
   let loading = $state(false);
+  let recents = $state<string[]>([]);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let initial = $derived((library.auth.userName?.trim()?.[0] ?? "").toUpperCase());
+
+  $effect(() => {
+    try { recents = JSON.parse(localStorage.getItem("spomori:recent-searches") || "[]"); } catch { recents = []; }
+  });
+
+  function pushRecent(q: string) {
+    const clean = q.trim();
+    if (!clean) return;
+    const next = [clean, ...recents.filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+    recents = next;
+    try { localStorage.setItem("spomori:recent-searches", JSON.stringify(next)); } catch {}
+  }
+
+  function removeRecent(q: string) {
+    recents = recents.filter((x) => x !== q);
+    try { localStorage.setItem("spomori:recent-searches", JSON.stringify(recents)); } catch {}
+  }
 
   const CATEGORIES = [
     { name: "Music", color: "#dc148c" },
@@ -112,12 +130,17 @@
         {#each results.tracks as t (t.uri)}
           <div class="h-[60px] flex items-center gap-3">
             <button
-              onclick={() => void sendCmd({ type: "playTrack", trackUri: t.uri })}
+              onclick={() => { pushRecent(query); (document.activeElement as HTMLElement | null)?.blur?.(); void sendCmd({ type: "playTrack", trackUri: t.uri }); }}
               class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
             >
               <SafeArt src={t.artworkUrl} videoId={t.matchedVideoId} alt={t.title} className="w-12 h-12" />
               <div class="min-w-0 flex-1">
-                <div class="text-[15px] font-medium text-white truncate">{t.title}</div>
+                <div class="text-[15px] font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
+                  {#if player.snapshot.currentTrack?.uri === t.uri}
+                    <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
+                  {/if}
+                  <span class="truncate">{t.title}</span>
+                </div>
                 <div class="text-[13px] text-[#b3b3b3] truncate">{t.artistsDisplay}</div>
               </div>
             </button>
@@ -129,6 +152,17 @@
       </section>
     {/if}
   {:else}
+    {#if recents.length > 0}
+      <div class="px-4 mb-5">
+        <h2 class="text-[17px] font-bold mb-2">Recent searches</h2>
+        {#each recents as r (r)}
+          <div class="h-10 flex items-center justify-between gap-2">
+            <button onclick={() => { query = r; void runSearch(r); }} class="text-[14px] text-[#d4d4d4] truncate flex-1 text-left cursor-pointer">{r}</button>
+            <button onclick={() => removeRecent(r)} class="w-8 h-8 flex items-center justify-center text-[#b3b3b3] cursor-pointer" aria-label="Remove"><X class="w-4 h-4" /></button>
+          </div>
+        {/each}
+      </div>
+    {/if}
     <!-- 1:1 Spotify Browse all 2-col colored cards -->
     <div class="px-4">
       <h2 class="text-[17px] font-bold mb-3">Browse all</h2>

@@ -79,7 +79,12 @@ impl SmartMatcher {
     }
 
     pub async fn resolve_or_match(&self, track: &Track) -> Result<TrackMatch, CoreError> {
-        // 1. Direct YTM track needs no matching
+        // 1. Check persisted SQLite match first (manual pins & verified failover overrides win even for direct YTM URIs)
+        if let Some(existing) = self.db.read(|conn| matches_repo::get_match(conn, &track.uri))? {
+            return Ok(existing);
+        }
+
+        // 2. Direct YTM track needs no matching when no failover override exists
         if track.source == "ytm" {
             return Ok(TrackMatch {
                 track_uri: track.uri.clone(),
@@ -93,11 +98,6 @@ impl SmartMatcher {
                 is_manual_pin: false,
                 verified_at: now_ms(),
             });
-        }
-
-        // 2. Check persisted SQLite match (manual pins take priority forever)
-        if let Some(existing) = self.db.read(|conn| matches_repo::get_match(conn, &track.uri))? {
-            return Ok(existing);
         }
 
         // 3. ISRC-first query when available
@@ -199,6 +199,46 @@ impl SmartMatcher {
         };
         self.db.write(|conn| matches_repo::upsert_match(conn, &m))?;
         Ok(m)
+    }
+
+    pub async fn get_failover_candidates(
+        &self,
+        track: &Track,
+        exclude_ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<TrackMatch>, CoreError> {
+        let primary_artist = track
+            .artists
+            .first()
+            .map(|a| a.name.as_str())
+            .unwrap_or(&track.artists_display);
+        let q = format!("{} {}", primary_artist, clean_title_for_search(&track.title));
+        let mut cands = self.resolver.search_candidates(q.trim(), 12).await?;
+        cands.retain(|c| !exclude_ids.iter().any(|ex| ex == &c.video_id));
+        for c in &mut cands {
+            Self::score_candidate(track, c);
+        }
+        cands.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(cands
+            .into_iter()
+            .take(limit)
+            .map(|best| TrackMatch {
+                track_uri: track.uri.clone(),
+                ytm_video_id: best.video_id,
+                matched_title: best.title,
+                matched_artist: best.artist,
+                matched_duration_ms: best.duration_ms,
+                is_atv: best.is_atv,
+                confidence: best.score,
+                match_method: "failover".into(),
+                is_manual_pin: false,
+                verified_at: now_ms(),
+            })
+            .collect())
+    }
+
+    pub fn save_verified_match(&self, m: &TrackMatch) -> Result<(), CoreError> {
+        self.db.write(|conn| matches_repo::upsert_match(conn, m))
     }
 
     pub fn clear_match(&self, track_uri: &str) -> Result<(), CoreError> {

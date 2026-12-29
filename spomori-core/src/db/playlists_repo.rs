@@ -195,9 +195,160 @@ pub fn rename_playlist(conn: &Connection, uri: &str, new_name: &str) -> Result<(
 
 pub fn get_playlist_track_uris(conn: &Connection, uri: &str) -> Result<Vec<String>, CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT track_uri FROM playlist_items WHERE playlist_uri = ?1 ORDER BY position ASC",
+        "SELECT pi.track_uri FROM playlist_items pi
+         WHERE pi.playlist_uri = ?1
+           AND NOT EXISTS (
+             SELECT 1 FROM playlist_removed_tracks prt
+             WHERE prt.playlist_uri = pi.playlist_uri AND prt.track_uri = pi.track_uri
+           )
+         ORDER BY pi.position ASC",
     )?;
     let rows = stmt.query_map(params![uri], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// Removes a track from ANY playlist:
+/// - `liked` / `spotify:liked`: unlikes the track
+/// - local playlist: deletes row from `playlist_items` and compacts positions
+/// - synced Spotify playlist: writes a local override into `playlist_removed_tracks`
+///   so removals survive Spotify re-syncs and can be undone or restored anytime.
+///
+/// Returns the original 0-based index for instant Undo.
+pub fn remove_track_from_playlist(
+    conn: &mut Connection,
+    playlist_uri: &str,
+    track_uri: &str,
+) -> Result<Option<usize>, CoreError> {
+    if playlist_uri == "liked" || playlist_uri == "spotify:liked" {
+        let was_liked: Option<i64> = conn
+            .query_row("SELECT is_liked FROM tracks WHERE uri = ?1", params![track_uri], |r| r.get(0))
+            .optional()?;
+        if was_liked.is_some() {
+            conn.execute(
+                "UPDATE tracks SET is_liked = 0, liked_at = NULL, updated_at = ?1 WHERE uri = ?2",
+                params![now_ms(), track_uri],
+            )?;
+            return Ok(Some(0));
+        }
+        return Ok(None);
+    }
+
+    let source: Option<String> = conn
+        .query_row("SELECT source FROM playlists WHERE uri = ?1", params![playlist_uri], |r| r.get(0))
+        .optional()?;
+    let pos: Option<i64> = conn
+        .query_row(
+            "SELECT position FROM playlist_items WHERE playlist_uri = ?1 AND track_uri = ?2 ORDER BY position ASC LIMIT 1",
+            params![playlist_uri, track_uri],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    match source.as_deref() {
+        Some("local") => {
+            if let Some(p) = pos {
+                remove_playlist_item(conn, playlist_uri, p as u32)?;
+                Ok(Some(p as usize))
+            } else {
+                Ok(None)
+            }
+        }
+        Some(_) => {
+            conn.execute(
+                "INSERT INTO playlist_removed_tracks (playlist_uri, track_uri, removed_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(playlist_uri, track_uri) DO UPDATE SET removed_at = excluded.removed_at",
+                params![playlist_uri, track_uri, now_ms()],
+            )?;
+            Ok(pos.map(|p| p as usize))
+        }
+        None => Ok(None),
+    }
+}
+
+pub fn restore_track_to_playlist(
+    conn: &mut Connection,
+    playlist_uri: &str,
+    track_uri: &str,
+    index: Option<usize>,
+) -> Result<(), CoreError> {
+    if playlist_uri == "liked" || playlist_uri == "spotify:liked" {
+        conn.execute(
+            "UPDATE tracks SET is_liked = 1, liked_at = ?1, updated_at = ?1 WHERE uri = ?2",
+            params![now_ms(), track_uri],
+        )?;
+        return Ok(());
+    }
+
+    let source: Option<String> = conn
+        .query_row("SELECT source FROM playlists WHERE uri = ?1", params![playlist_uri], |r| r.get(0))
+        .optional()?;
+    match source.as_deref() {
+        Some("local") => {
+            let tx = conn.transaction()?;
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM playlist_items WHERE playlist_uri = ?1",
+                params![playlist_uri],
+                |r| r.get(0),
+            )?;
+            let target = index.map(|i| i as i64).unwrap_or(count).clamp(0, count);
+            tx.execute(
+                "UPDATE playlist_items SET position = position + 1
+                 WHERE playlist_uri = ?1 AND position >= ?2",
+                params![playlist_uri, target],
+            )?;
+            let ts = now_ms();
+            tx.execute(
+                "INSERT INTO playlist_items (playlist_uri, position, track_uri, added_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![playlist_uri, target, track_uri, ts],
+            )?;
+            tx.execute(
+                "UPDATE playlists SET track_count = ?1, updated_at = ?2 WHERE uri = ?3",
+                params![count + 1, ts, playlist_uri],
+            )?;
+            tx.commit()?;
+        }
+        Some(_) => {
+            conn.execute(
+                "DELETE FROM playlist_removed_tracks WHERE playlist_uri = ?1 AND track_uri = ?2",
+                params![playlist_uri, track_uri],
+            )?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+pub fn count_removed_synced_tracks(conn: &Connection, playlist_uri: &str) -> Result<u32, CoreError> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM playlist_removed_tracks WHERE playlist_uri = ?1",
+        params![playlist_uri],
+        |r| r.get(0),
+    )?;
+    Ok(n.max(0) as u32)
+}
+
+pub fn restore_synced_playlist_removals(conn: &Connection, playlist_uri: &str) -> Result<u32, CoreError> {
+    let n = conn.execute(
+        "DELETE FROM playlist_removed_tracks WHERE playlist_uri = ?1",
+        params![playlist_uri],
+    )?;
+    Ok(n as u32)
+}
+
+pub fn get_local_playlist_uris_for_track(conn: &Connection, track_uri: &str) -> Result<Vec<String>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT pi.playlist_uri
+         FROM playlist_items pi
+         JOIN playlists p ON p.uri = pi.playlist_uri
+         WHERE pi.track_uri = ?1 AND p.source = 'local'",
+    )?;
+    let rows = stmt.query_map(params![track_uri], |r| r.get::<_, String>(0))?;
     let mut out = Vec::new();
     for r in rows {
         out.push(r?);

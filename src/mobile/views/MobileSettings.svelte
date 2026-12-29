@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { ArrowLeft, LogOut, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-svelte";
+  import { ArrowLeft, Ban, Download, LogOut, RefreshCw, SlidersHorizontal, Trash2, Upload } from "lucide-svelte";
   import { api } from "../../lib/ipc";
-  import { library, syncSpotify } from "../../lib/stores/library.svelte";
+  import { library, refreshLibrary, syncSpotify, unhideAllTracks, unhideTrack } from "../../lib/stores/library.svelte";
   import { player, sendCmd } from "../../lib/stores/player.svelte";
   import { goBack } from "../../lib/stores/router.svelte";
   import { pushToast, ui } from "../../lib/stores/ui.svelte";
   import { formatBytes, type AppSettings, type StorageStats } from "../../lib/types";
+  import SafeArt from "../components/SafeArt.svelte";
 
   let settings = $state<AppSettings | null>(null);
   let storage = $state<StorageStats | null>(null);
   let clearing = $state(false);
+  let showHidden = $state(false);
   let theme = $state<"dark" | "amoled">(
     typeof localStorage !== "undefined" && localStorage.getItem("spomori:theme") === "amoled" ? "amoled" : "dark"
   );
@@ -78,6 +80,42 @@
     const b = (window as unknown as { SpomoriAndroid?: { openSpotifyLogin?: () => void } }).SpomoriAndroid;
     if (b?.openSpotifyLogin) b.openSpotifyLogin();
     else pushToast("Paste your sp_dc cookie below", "info");
+  }
+
+  async function exportBackup() {
+    try {
+      const json = await api.exportLibraryBackupJson();
+      const b = (window as unknown as { SpomoriAndroid?: { shareText?: (t: string, x: string) => void } }).SpomoriAndroid;
+      if (b?.shareText) {
+        b.shareText("Spomori Backup", json);
+        pushToast(`Exported backup (${formatBytes(json.length)})`);
+      } else {
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "spomori-backup.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        pushToast(`Exported backup (${formatBytes(json.length)})`);
+      }
+    } catch {
+      pushToast("Backup export failed", "error");
+    }
+  }
+
+  async function importBackup(e: Event) {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const rep = await api.importLibraryBackupJson(text);
+      await refreshLibrary();
+      pushToast(`Restored ${rep.playlistsRestored} playlists, ${rep.hiddenTracksRestored} hidden songs`);
+    } catch {
+      pushToast("Invalid backup file", "error");
+    }
+    (e.currentTarget as HTMLInputElement).value = "";
   }
 </script>
 
@@ -196,5 +234,49 @@
         </div>
       </div>
     {/if}
+
+    <!-- Hidden Songs Manager -->
+    <div class="rounded-[12px] bg-[#1e1e1e] p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <button onclick={() => (showHidden = !showHidden)} class="flex items-center gap-2 text-[15px] font-bold cursor-pointer">
+          <Ban class="w-4 h-4 text-rose-400" />
+          <span>Hidden Songs ({library.hiddenTracks.length})</span>
+        </button>
+        {#if library.hiddenTracks.length > 0}
+          <button onclick={() => void unhideAllTracks()} class="h-7 px-3 rounded-full bg-[#2a2a2a] text-[11px] font-semibold text-[#1db954] cursor-pointer">Unhide All</button>
+        {/if}
+      </div>
+      {#if showHidden || library.hiddenTracks.length > 0}
+        <div class="space-y-2">
+          {#each library.hiddenTracks as h (h.trackUri)}
+            <div class="flex items-center gap-3">
+              <SafeArt src={h.artworkUrl} alt={h.title} className="w-10 h-10" />
+              <div class="min-w-0 flex-1">
+                <div class="text-[13px] font-medium truncate">{h.title}</div>
+                <div class="text-[11px] text-[#b3b3b3] truncate">{h.artist}</div>
+              </div>
+              <button onclick={() => void unhideTrack(h.trackUri)} class="h-8 px-3 rounded-full bg-[#2a2a2a] text-[#1db954] text-[11px] font-bold shrink-0 cursor-pointer">Unhide</button>
+            </div>
+          {:else}
+            <div class="text-xs text-[#b3b3b3]">No hidden songs.</div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <!-- Library Backup & Restore -->
+    <div class="rounded-[12px] bg-[#1e1e1e] p-4 space-y-3">
+      <div class="text-[15px] font-bold">Backup & Restore</div>
+      <div class="text-[12px] text-[#b3b3b3]">Local playlists, removals, hidden songs, presets & Wrapped history.</div>
+      <div class="flex gap-2">
+        <button onclick={() => void exportBackup()} class="h-9 px-4 rounded-full bg-[#2a2a2a] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
+          <Download class="w-3.5 h-3.5" /> Export Backup
+        </button>
+        <label class="h-9 px-4 rounded-full bg-[#2a2a2a] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
+          <Upload class="w-3.5 h-3.5" /> Import Backup
+          <input type="file" accept=".json,application/json" onchange={importBackup} class="hidden" />
+        </label>
+      </div>
+    </div>
   </div>
 </div>

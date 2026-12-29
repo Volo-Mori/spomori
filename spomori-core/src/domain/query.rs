@@ -136,6 +136,33 @@ pub struct BannedItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HiddenTrackItem {
+    pub track_uri: String,
+    pub title: String,
+    pub artist: String,
+    pub artwork_url: Option<String>,
+    pub hidden_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportReport {
+    pub playlists_restored: u32,
+    pub hidden_tracks_restored: u32,
+    pub removals_restored: u32,
+    pub artists_restored: u32,
+    pub history_restored: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryTrackItem {
+    pub track: Track,
+    pub played_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BookmarkItem {
     pub id: i64,
     pub track_uri: String,

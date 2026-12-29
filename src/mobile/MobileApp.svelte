@@ -72,11 +72,12 @@
 
     const handleBack = () => {
       if (ui.fixMatchTrack) { ui.fixMatchTrack = null; return true; }
+      if (ui.addToPlaylistTrack) { ui.addToPlaylistTrack = null; return true; }
       if (ui.eqOpen) { ui.eqOpen = false; return true; }
       if (sleepOpen) { sleepOpen = false; return true; }
       if (queueOpen) { queueOpen = false; return true; }
       if (lyricsOpen) { lyricsOpen = false; return true; }
-      if (ui.actionSheetTrack) { ui.actionSheetTrack = null; return true; }
+      if (ui.actionSheetTrack) { ui.actionSheetTrack = null; ui.actionSheetContext = null; return true; }
       if (nowPlayingOpen) { nowPlayingOpen = false; return true; }
       if (canGoBack()) { goBack(); return true; }
       if (currentRoute().view !== "home") { navigate({ view: "home" }); return true; }
@@ -136,7 +137,9 @@
     {:else if route.view === "downloads"}
       <MobilePlaylist fixedTitle="Downloads" fixedScope={{ kind: "downloads" }} />
     {:else if route.view === "history"}
-      <MobilePlaylist fixedTitle="Recently Played" fixedScope={{ kind: "history" }} />
+      {#await import("./views/MobileHistory.svelte") then { default: MobileHistory }}
+        <MobileHistory />
+      {/await}
     {:else if route.view === "playlist"}
       <MobilePlaylist uri={route.uri} />
     {:else if route.view === "artist"}
@@ -179,6 +182,11 @@
   <MobileSleepSheet open={sleepOpen} onclose={() => (sleepOpen = false)} />
   <MobileQueueSheet open={queueOpen} onclose={() => (queueOpen = false)} />
   <MobileTrackMenu />
+  {#if ui.addToPlaylistTrack}
+    {#await import("./sheets/MobileAddToPlaylistSheet.svelte") then { default: MobileAddToPlaylistSheet }}
+      <MobileAddToPlaylistSheet />
+    {/await}
+  {/if}
   {#if ui.fixMatchTrack}
     {#await import("../lib/components/modals/FixMatchModal.svelte") then { default: FixMatchModal }}
       <FixMatchModal />

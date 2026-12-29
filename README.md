@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/Volo-Mori/spomori/releases/latest">
-    <img src="https://img.shields.io/badge/release-v2.3.0-1DB954?style=flat-square&logo=github" alt="Release v2.3.0" />
+    <img src="https://img.shields.io/badge/release-v2.4.0-1DB954?style=flat-square&logo=github" alt="Release v2.4.0" />
   </a>
   <img src="https://img.shields.io/badge/Rust-spomori--core-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/Tauri-2.x-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
@@ -32,14 +32,14 @@
 
 ## Why Spomori
 
-| Metric | Spomori v2.3.0 | Typical Electron Client |
+| Metric | Spomori v2.4.0 | Typical Electron Client |
 | :--- | :--- | :--- |
 | **Initial Frontend Bundle** | **`~68 kB`** gzipped (JS + CSS, lazy chunks) | Multi-MB JS bundle |
 | **Windows Host RAM** | **`~41 MB`** (zero Electron, zero FFmpeg) | 300–600+ MB |
 | **Android APK Size** | **`~18 MB`** release (16 KB ELF aligned) | 80–150+ MB |
 | **Audio Engine** | Pure-Rust dual-deck (`rtrb` + `cpal` / AAudio) | Chromium media pipeline |
 | **Streaming Stack** | Pure-Rust InnerTube `VISIONOS` + HTTP/2 range pool | External Node/Python helpers |
-| **Automated Tests** | **`126`** deterministic unit & mock-TCP tests | — |
+| **Automated Tests** | **`131`** deterministic unit & mock-TCP tests | — |
 | **Static Checks** | **`0`** Clippy warnings &middot; **`0`** Svelte warnings | — |
 
 ## Architecture
@@ -95,7 +95,7 @@ flowchart LR
 - **Android Mobile App**
   - Pure-Rust YouTube Music search & streaming with zero login required (`webpki-roots` + HTTP/2 TLS)
   - Native in-app Spotify login WebView (`sp_dc` stored in app-private SQLite) plus 1-tap Desktop &harr; Android LAN Sync
-  - Floating accent-tinted mini-player with swipe skip, fullscreen Now Playing, swipe-right-to-queue tracks, drag-to-reorder queue, full-screen sing-along & lyric sharing, YTM lyrics fallback, Skip Silence DSP, Smart Storage & Cache Manager, pure AMOLED black theme, `4x1` home widget, `ACTION_SEND`/`ACTION_VIEW` deep links, background `MediaPlaybackService` + `MediaSession`, and full `OnBackPressedCallback` stack navigation
+  - Floating accent-tinted mini-player with swipe skip, cold-start session resume, fullscreen Now Playing, right-swipe-to-queue & left-swipe-to-remove tracks (with Undo), local overrides for synced Spotify playlist removals, complete Hide/Unhide system (`opacity-40` + `Hidden` badge + Settings manager), multi-select Add to Playlist sheet, in-playlist sort & header menu, Start Song Radio (`RDAMVM`), Listening History view (`Today`/`Yesterday`/`Earlier`), Library JSON Backup & Restore, pull-to-refresh, drag-to-reorder queue, full-screen sing-along & lyric sharing, YTM lyrics fallback, Skip Silence DSP, Smart Storage & Cache Manager, pure AMOLED black theme, `4x1` home widget, `ACTION_SEND`/`ACTION_VIEW` deep links, background `MediaPlaybackService` + `MediaSession`, and full `OnBackPressedCallback` stack navigation
 
 ## Keyboard Shortcuts
 

@@ -5,7 +5,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::audio::sponsorblock::SkipSegment;
 use crate::domain::{
-    BannedItem, BookmarkItem, DedupeReport, Track, WrappedStats, WrappedTopArtist, WrappedTopTrack,
+    BackupImportReport, BannedItem, BookmarkItem, DedupeReport, DspStudioConfig, EqConfig,
+    FollowedArtist, HiddenTrackItem, PlaylistSummary, Track, WrappedStats, WrappedTopArtist,
+    WrappedTopTrack,
 };
 use crate::error::CoreError;
 use crate::matcher::normalize::normalize_text;
@@ -104,6 +106,16 @@ pub fn list_banned_items(conn: &Connection) -> Result<Vec<BannedItem>, CoreError
 }
 
 pub fn is_track_banned(conn: &Connection, track: &Track) -> Result<bool, CoreError> {
+    let hit_hidden: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM hidden_tracks WHERE track_uri = ?1 LIMIT 1",
+            params![track.uri],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if hit_hidden.is_some() {
+        return Ok(true);
+    }
     let hit_track: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM banned_items WHERE kind = 'track' AND item_key = ?1 LIMIT 1",
@@ -144,6 +156,295 @@ pub fn is_track_banned(conn: &Connection, track: &Track) -> Result<bool, CoreErr
         }
     }
     Ok(false)
+}
+
+// --- Hidden Tracks (Spotify-style Hide/Unhide with Metadata) ---
+
+pub fn hide_track(
+    conn: &Connection,
+    track_uri: &str,
+    title: &str,
+    artist: &str,
+    artwork_url: Option<&str>,
+) -> Result<(), CoreError> {
+    let uri = track_uri.trim();
+    if uri.is_empty() {
+        return Err(CoreError::InvalidInput("empty track uri".into()));
+    }
+    let ts = now_ms();
+    conn.execute(
+        "INSERT INTO hidden_tracks (track_uri, title, artist, artwork_url, hidden_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(track_uri) DO UPDATE SET
+            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE hidden_tracks.title END,
+            artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE hidden_tracks.artist END,
+            artwork_url = COALESCE(excluded.artwork_url, hidden_tracks.artwork_url),
+            hidden_at = excluded.hidden_at",
+        params![uri, title.trim(), artist.trim(), artwork_url, ts],
+    )?;
+    let label = if artist.trim().is_empty() {
+        title.trim().to_string()
+    } else {
+        format!("{} — {}", title.trim(), artist.trim())
+    };
+    ban_item(conn, "track", uri, &label)?;
+    Ok(())
+}
+
+pub fn unhide_track(conn: &Connection, track_uri: &str) -> Result<(), CoreError> {
+    let uri = track_uri.trim();
+    conn.execute("DELETE FROM hidden_tracks WHERE track_uri = ?1", params![uri])?;
+    unban_item(conn, "track", uri)?;
+    Ok(())
+}
+
+pub fn unhide_all_tracks(conn: &mut Connection) -> Result<u32, CoreError> {
+    let n1 = conn.execute("DELETE FROM hidden_tracks", [])?;
+    let n2 = conn.execute("DELETE FROM banned_items WHERE kind = 'track'", [])?;
+    Ok(n1.max(n2) as u32)
+}
+
+pub fn list_hidden_tracks(conn: &Connection) -> Result<Vec<HiddenTrackItem>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT h.track_uri,
+                CASE WHEN h.title != '' THEN h.title ELSE COALESCE(t.title, h.track_uri) END,
+                CASE WHEN h.artist != '' THEN h.artist ELSE COALESCE(t.artists_display, '') END,
+                COALESCE(h.artwork_url, t.artwork_url),
+                h.hidden_at
+         FROM hidden_tracks h
+         LEFT JOIN tracks t ON t.uri = h.track_uri
+         UNION
+         SELECT b.item_key,
+                COALESCE(t.title, b.label),
+                COALESCE(t.artists_display, ''),
+                t.artwork_url,
+                b.created_at
+         FROM banned_items b
+         LEFT JOIN tracks t ON t.uri = b.item_key
+         WHERE b.kind = 'track'
+           AND NOT EXISTS (SELECT 1 FROM hidden_tracks h2 WHERE h2.track_uri = b.item_key)
+         ORDER BY 5 DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(HiddenTrackItem {
+            track_uri: r.get(0)?,
+            title: r.get(1)?,
+            artist: r.get(2)?,
+            artwork_url: r.get(3)?,
+            hidden_at: r.get(4)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+// --- Full Library Backup & Restore (JSON) ---
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupPlaylistEntry {
+    summary: PlaylistSummary,
+    track_uris: Vec<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct BackupRemovalEntry {
+    playlist_uri: String,
+    track_uri: String,
+    removed_at: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct BackupHistoryEntry {
+    track_uri: String,
+    context_uri: Option<String>,
+    played_at: i64,
+    listened_ms: u64,
+    completed: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryBackupPayload {
+    version: u32,
+    exported_at: i64,
+    local_playlists: Vec<BackupPlaylistEntry>,
+    playlist_removals: Vec<BackupRemovalEntry>,
+    hidden_tracks: Vec<HiddenTrackItem>,
+    followed_artists: Vec<FollowedArtist>,
+    tracks: Vec<Track>,
+    eq_config: Option<EqConfig>,
+    dsp_config: Option<DspStudioConfig>,
+    play_history: Vec<BackupHistoryEntry>,
+}
+
+pub fn export_library_backup_json(conn: &Connection) -> Result<String, CoreError> {
+    let all_playlists = super::playlists_repo::list_playlists(conn)?;
+    let mut local_playlists = Vec::new();
+    let mut track_uri_set = HashSet::new();
+    for p in all_playlists.into_iter().filter(|p| p.source == "local") {
+        let uris = super::playlists_repo::get_playlist_track_uris(conn, &p.uri)?;
+        for u in &uris {
+            track_uri_set.insert(u.clone());
+        }
+        local_playlists.push(BackupPlaylistEntry {
+            summary: p,
+            track_uris: uris,
+        });
+    }
+
+    let mut rem_stmt = conn.prepare(
+        "SELECT playlist_uri, track_uri, removed_at FROM playlist_removed_tracks",
+    )?;
+    let playlist_removals: Vec<BackupRemovalEntry> = rem_stmt
+        .query_map([], |r| {
+            Ok(BackupRemovalEntry {
+                playlist_uri: r.get(0)?,
+                track_uri: r.get(1)?,
+                removed_at: r.get(2)?,
+            })
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(rem_stmt);
+
+    let hidden_tracks = list_hidden_tracks(conn)?;
+    let followed_artists = super::playlists_repo::list_followed_artists(conn)?;
+
+    let mut hist_stmt = conn.prepare(
+        "SELECT track_uri, context_uri, played_at, listened_ms, completed
+         FROM play_history ORDER BY played_at DESC LIMIT 2000",
+    )?;
+    let play_history: Vec<BackupHistoryEntry> = hist_stmt
+        .query_map([], |r| {
+            let uri: String = r.get(0)?;
+            track_uri_set.insert(uri.clone());
+            Ok(BackupHistoryEntry {
+                track_uri: uri,
+                context_uri: r.get(1)?,
+                played_at: r.get(2)?,
+                listened_ms: r.get::<_, i64>(3)?.max(0) as u64,
+                completed: r.get::<_, i64>(4)? != 0,
+            })
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(hist_stmt);
+
+    let uri_vec: Vec<String> = track_uri_set.into_iter().collect();
+    let tracks = super::tracks_repo::get_tracks_by_uris(conn, &uri_vec)?;
+    let eq_config = super::state_repo::get_setting::<EqConfig>(conn, "eq_config")?;
+    let dsp_config = super::state_repo::get_setting::<DspStudioConfig>(conn, "dsp_config")?;
+
+    let payload = LibraryBackupPayload {
+        version: 1,
+        exported_at: now_ms(),
+        local_playlists,
+        playlist_removals,
+        hidden_tracks,
+        followed_artists,
+        tracks,
+        eq_config,
+        dsp_config,
+        play_history,
+    };
+    Ok(serde_json::to_string(&payload)?)
+}
+
+pub fn import_library_backup_json(
+    conn: &mut Connection,
+    json: &str,
+) -> Result<BackupImportReport, CoreError> {
+    let payload: LibraryBackupPayload = serde_json::from_str(json)
+        .map_err(|e| CoreError::InvalidInput(format!("invalid backup JSON: {e}")))?;
+    let mut report = BackupImportReport::default();
+
+    if !payload.tracks.is_empty() {
+        super::tracks_repo::upsert_tracks_batch(conn, &payload.tracks, false)?;
+    }
+
+    for entry in payload.local_playlists {
+        super::playlists_repo::upsert_playlist(conn, &entry.summary, None)?;
+        let valid_uris: Vec<String> = entry
+            .track_uris
+            .into_iter()
+            .filter(|u| {
+                conn.query_row("SELECT 1 FROM tracks WHERE uri = ?1", params![u], |r| r.get::<_, i64>(0))
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+            .collect();
+        super::playlists_repo::replace_playlist_items(conn, &entry.summary.uri, &valid_uris)?;
+        report.playlists_restored += 1;
+    }
+
+    for rem in payload.playlist_removals {
+        conn.execute(
+            "INSERT INTO playlist_removed_tracks (playlist_uri, track_uri, removed_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(playlist_uri, track_uri) DO UPDATE SET removed_at = excluded.removed_at",
+            params![rem.playlist_uri, rem.track_uri, rem.removed_at],
+        )?;
+        report.removals_restored += 1;
+    }
+
+    for h in payload.hidden_tracks {
+        hide_track(conn, &h.track_uri, &h.title, &h.artist, h.artwork_url.as_deref())?;
+        report.hidden_tracks_restored += 1;
+    }
+
+    for a in payload.followed_artists {
+        super::playlists_repo::upsert_followed_artist(conn, &a)?;
+        report.artists_restored += 1;
+    }
+
+    if let Some(eq) = payload.eq_config {
+        super::state_repo::set_setting(conn, "eq_config", &eq)?;
+    }
+    if let Some(dsp) = payload.dsp_config {
+        super::state_repo::set_setting(conn, "dsp_config", &dsp)?;
+    }
+
+    for h in payload.play_history {
+        let track_exists: bool = conn
+            .query_row("SELECT 1 FROM tracks WHERE uri = ?1", params![h.track_uri], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_some();
+        if !track_exists {
+            continue;
+        }
+        let dup: bool = conn
+            .query_row(
+                "SELECT 1 FROM play_history WHERE track_uri = ?1 AND played_at = ?2 LIMIT 1",
+                params![h.track_uri, h.played_at],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        if !dup {
+            conn.execute(
+                "INSERT INTO play_history (track_uri, context_uri, played_at, listened_ms, completed)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    h.track_uri,
+                    h.context_uri,
+                    h.played_at,
+                    h.listened_ms as i64,
+                    i64::from(h.completed)
+                ],
+            )?;
+            report.history_restored += 1;
+        }
+    }
+
+    Ok(report)
 }
 
 // --- Timestamp Bookmarks ---
@@ -733,5 +1034,182 @@ mod tests {
         assert_eq!(uris, vec![t1.uri, t3.uri]);
         let sum = db.read(|c| playlists_repo::get_playlist_summary(c, "local:playlist:rm")).unwrap().unwrap();
         assert_eq!(sum.track_count, 2);
+    }
+
+    #[test]
+    fn synced_playlist_removal_override_survives_resync_and_restores() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:s1", "One", "A");
+        let t2 = sample_track("spotify:track:s2", "Two", "B");
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            playlists_repo::upsert_playlist(
+                c,
+                &PlaylistSummary {
+                    uri: "spotify:playlist:sync1".into(),
+                    source: "spotify".into(),
+                    name: "Synced".into(),
+                    description: String::new(),
+                    owner_name: "Soulreaper".into(),
+                    artwork_url: None,
+                    accent_hex: None,
+                    track_count: 2,
+                    is_pinned: false,
+                },
+                None,
+            )?;
+            playlists_repo::replace_playlist_items(c, "spotify:playlist:sync1", &[t1.uri.clone(), t2.uri.clone()])?;
+            let idx = playlists_repo::remove_track_from_playlist(c, "spotify:playlist:sync1", &t1.uri)?;
+            assert_eq!(idx, Some(0));
+            Ok(())
+        })
+        .unwrap();
+
+        // Simulate Spotify re-sync writing both tracks back to playlist_items
+        db.write(|c| {
+            playlists_repo::replace_playlist_items(c, "spotify:playlist:sync1", &[t1.uri.clone(), t2.uri.clone()])
+        })
+        .unwrap();
+
+        let filtered = db.read(|c| playlists_repo::get_playlist_track_uris(c, "spotify:playlist:sync1")).unwrap();
+        assert_eq!(filtered, vec![t2.uri.clone()]);
+        assert_eq!(
+            db.read(|c| playlists_repo::count_removed_synced_tracks(c, "spotify:playlist:sync1")).unwrap(),
+            1
+        );
+
+        // Undo / restore brings removed track back at its exact position
+        db.write(|c| playlists_repo::restore_track_to_playlist(c, "spotify:playlist:sync1", &t1.uri, Some(0))).unwrap();
+        let restored = db.read(|c| playlists_repo::get_playlist_track_uris(c, "spotify:playlist:sync1")).unwrap();
+        assert_eq!(restored, vec![t1.uri, t2.uri]);
+    }
+
+    #[test]
+    fn hidden_tracks_and_library_backup_roundtrip() {
+        let db1 = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:h1", "Hidden Song", "Artist H");
+        let t2 = sample_track("spotify:track:k1", "Kept Song", "Artist K");
+        db1.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            playlists_repo::upsert_playlist(
+                c,
+                &PlaylistSummary {
+                    uri: "local:playlist:bk".into(),
+                    source: "local".into(),
+                    name: "Backup Mix".into(),
+                    description: String::new(),
+                    owner_name: "Ashwin".into(),
+                    artwork_url: None,
+                    accent_hex: None,
+                    track_count: 1,
+                    is_pinned: false,
+                },
+                None,
+            )?;
+            playlists_repo::replace_playlist_items(c, "local:playlist:bk", std::slice::from_ref(&t2.uri))?;
+            hide_track(c, &t1.uri, &t1.title, &t1.artists_display, None)?;
+            assert!(is_track_banned(c, &t1)?);
+            assert!(!is_track_banned(c, &t2)?);
+            Ok(())
+        })
+        .unwrap();
+
+        let json = db1.read(export_library_backup_json).unwrap();
+        let db2 = Database::open_in_memory().unwrap();
+        let rep = db2.write(|c| import_library_backup_json(c, &json)).unwrap();
+        assert_eq!(rep.playlists_restored, 1);
+        assert_eq!(rep.hidden_tracks_restored, 1);
+        assert_eq!(db2.read(list_hidden_tracks).unwrap().len(), 1);
+        assert!(db2.read(|c| is_track_banned(c, &t1)).unwrap());
+
+        let cleared = db2.write(unhide_all_tracks).unwrap();
+        assert!(cleared >= 1);
+        assert!(!db2.read(|c| is_track_banned(c, &t1)).unwrap());
+    }
+
+    #[test]
+    fn cold_start_session_snapshot_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let saved = super::super::state_repo::StoredQueueState {
+            context_uri: Some("spotify:playlist:peace".into()),
+            current_index: 1,
+            position_ms: 83_450,
+            shuffle: false,
+            repeat_mode: crate::domain::RepeatMode::All,
+            entries: vec![
+                crate::domain::QueueEntry { uid: "u1".into(), track_uri: "spotify:track:a".into(), is_user_queued: false },
+                crate::domain::QueueEntry { uid: "u2".into(), track_uri: "spotify:track:b".into(), is_user_queued: false },
+            ],
+            original_order: Vec::new(),
+        };
+        db.write(|c| super::super::state_repo::save_queue_state(c, &saved)).unwrap();
+        let loaded = db.read(super::super::state_repo::load_queue_state).unwrap().expect("snapshot");
+        assert_eq!(loaded.context_uri.as_deref(), Some("spotify:playlist:peace"));
+        assert_eq!(loaded.current_index, 1);
+        assert_eq!(loaded.position_ms, 83_450);
+        assert_eq!(loaded.entries.len(), 2);
+    }
+
+    #[test]
+    fn local_playlist_remove_and_undo_restores_exact_index() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:u1", "First", "A");
+        let t2 = sample_track("spotify:track:u2", "Second", "B");
+        let t3 = sample_track("spotify:track:u3", "Third", "C");
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            tracks_repo::upsert_track(c, &t3)?;
+            playlists_repo::upsert_playlist(
+                c,
+                &PlaylistSummary {
+                    uri: "local:playlist:undo".into(),
+                    source: "local".into(),
+                    name: "Undo Test".into(),
+                    description: String::new(),
+                    owner_name: "Me".into(),
+                    artwork_url: None,
+                    accent_hex: None,
+                    track_count: 3,
+                    is_pinned: false,
+                },
+                None,
+            )?;
+            playlists_repo::replace_playlist_items(c, "local:playlist:undo", &[t1.uri.clone(), t2.uri.clone(), t3.uri.clone()])?;
+            let removed_idx = playlists_repo::remove_track_from_playlist(c, "local:playlist:undo", &t2.uri)?;
+            assert_eq!(removed_idx, Some(1));
+            assert_eq!(
+                playlists_repo::get_playlist_track_uris(c, "local:playlist:undo")?,
+                vec![t1.uri.clone(), t3.uri.clone()]
+            );
+            playlists_repo::restore_track_to_playlist(c, "local:playlist:undo", &t2.uri, removed_idx)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.read(|c| playlists_repo::get_playlist_track_uris(c, "local:playlist:undo")).unwrap(),
+            vec![t1.uri, t2.uri, t3.uri]
+        );
+    }
+
+    #[test]
+    fn listening_history_returns_newest_first_with_timestamps() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = sample_track("spotify:track:ht1", "Earlier", "A");
+        let t2 = sample_track("spotify:track:ht2", "Latest", "B");
+        db.write(|c| {
+            tracks_repo::upsert_track(c, &t1)?;
+            tracks_repo::upsert_track(c, &t2)?;
+            super::super::state_repo::record_play(c, &t1.uri, None, 60_000, false)?;
+            super::super::state_repo::record_play(c, &t2.uri, None, 120_000, true)?;
+            Ok(())
+        })
+        .unwrap();
+        let rows = db.read(|c| tracks_repo::list_listening_history(c, 10)).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].track.uri, t2.uri);
+        assert!(rows[0].played_at >= rows[1].played_at);
     }
 }

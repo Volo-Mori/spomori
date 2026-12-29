@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { MoreVertical, Play, User } from "lucide-svelte";
+  import { Ban, MoreVertical, Play, User } from "lucide-svelte";
   import { api } from "../../lib/ipc";
+  import { library } from "../../lib/stores/library.svelte";
   import { player, sendCmd } from "../../lib/stores/player.svelte";
   import { navigate } from "../../lib/stores/router.svelte";
   import { ui } from "../../lib/stores/ui.svelte";
@@ -95,21 +96,24 @@
       <div class="space-y-1.5 mb-6">
         {#each stats.topTracks.slice(0, 10) as t, i (t.uri)}
           <SwipeTrackRow trackUri={t.uri} trackTitle={t.title}>
-            <div class="h-[58px] flex items-center gap-2.5">
-              <button onclick={() => playTop(i)} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer active:scale-[0.99] transition-transform">
+            <div class="h-[58px] flex items-center gap-2.5 {library.hiddenUris.has(t.uri) ? 'opacity-40' : ''}">
+              <button onclick={() => { if (library.hiddenUris.has(t.uri)) { ui.actionSheetContext = null; ui.actionSheetTrack = toMenuTrack(t); return; } playTop(i); }} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer active:scale-[0.99] transition-transform">
                 <span class="w-4 text-xs text-[#b3b3b3] tabular-nums shrink-0 text-center">{i + 1}</span>
                 <SafeArt src={t.artworkUrl} alt={t.title} className="w-11 h-11" />
                 <div class="min-w-0 flex-1">
-                  <div class="text-[14px] font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
-                    {#if player.snapshot.currentTrack?.uri === t.uri}
+                  <div class="text-[14px] font-medium truncate flex items-center gap-1.5 {library.hiddenUris.has(t.uri) ? 'text-[#b3b3b3]' : player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
+                    {#if player.snapshot.currentTrack?.uri === t.uri && !library.hiddenUris.has(t.uri)}
                       <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
                     {/if}
                     <span class="truncate">{t.title}</span>
                   </div>
-                  <div class="text-[12px] text-[#b3b3b3] truncate tabular-nums">{t.artistsDisplay} · {t.playCount} {t.playCount === 1 ? "play" : "plays"}</div>
+                  <div class="text-[12px] text-[#b3b3b3] truncate tabular-nums flex items-center gap-1.5">
+                    {#if library.hiddenUris.has(t.uri)}<span class="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0"><Ban class="w-3 h-3" /> Hidden</span>{/if}
+                    <span class="truncate">{t.artistsDisplay} · {t.playCount} {t.playCount === 1 ? "play" : "plays"}</span>
+                  </div>
                 </div>
               </button>
-              <button onclick={() => (ui.actionSheetTrack = toMenuTrack(t))} class="w-9 h-9 -mr-1 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
+              <button onclick={() => { ui.actionSheetContext = null; ui.actionSheetTrack = toMenuTrack(t); }} class="w-9 h-9 -mr-1 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
                 <MoreVertical class="w-4 h-4" />
               </button>
             </div>

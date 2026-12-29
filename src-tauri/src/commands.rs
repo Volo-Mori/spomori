@@ -488,6 +488,124 @@ pub async fn play_shared_url(
 }
 
 #[tauri::command]
+pub fn remove_track_from_playlist(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+    track_uri: String,
+) -> Result<Option<usize>, IpcError> {
+    Ok(state
+        .runtime
+        .remove_track_from_playlist(&playlist_uri, &track_uri)?)
+}
+
+#[tauri::command]
+pub fn restore_track_to_playlist(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+    track_uri: String,
+    index: Option<usize>,
+) -> Result<(), IpcError> {
+    Ok(state
+        .runtime
+        .restore_track_to_playlist(&playlist_uri, &track_uri, index)?)
+}
+
+#[tauri::command]
+pub fn count_removed_synced_tracks(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+) -> Result<u32, IpcError> {
+    Ok(state
+        .runtime
+        .count_removed_synced_tracks(&playlist_uri)?)
+}
+
+#[tauri::command]
+pub fn restore_synced_playlist_removals(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+) -> Result<u32, IpcError> {
+    Ok(state
+        .runtime
+        .restore_synced_playlist_removals(&playlist_uri)?)
+}
+
+#[tauri::command]
+pub fn get_local_playlist_uris_for_track(
+    state: State<'_, AppState>,
+    track_uri: String,
+) -> Result<Vec<String>, IpcError> {
+    Ok(state
+        .runtime
+        .get_local_playlist_uris_for_track(&track_uri)?)
+}
+
+#[tauri::command]
+pub fn hide_track(
+    state: State<'_, AppState>,
+    track_uri: String,
+    title: String,
+    artist: String,
+    artwork_url: Option<String>,
+) -> Result<(), IpcError> {
+    Ok(state
+        .runtime
+        .hide_track(&track_uri, &title, &artist, artwork_url.as_deref())?)
+}
+
+#[tauri::command]
+pub fn unhide_track(state: State<'_, AppState>, track_uri: String) -> Result<(), IpcError> {
+    Ok(state.runtime.unhide_track(&track_uri)?)
+}
+
+#[tauri::command]
+pub fn unhide_all_tracks(state: State<'_, AppState>) -> Result<u32, IpcError> {
+    Ok(state.runtime.unhide_all_tracks()?)
+}
+
+#[tauri::command]
+pub fn list_hidden_tracks(
+    state: State<'_, AppState>,
+) -> Result<Vec<spomori_core::domain::HiddenTrackItem>, IpcError> {
+    Ok(state.runtime.list_hidden_tracks()?)
+}
+
+#[tauri::command]
+pub async fn start_song_radio(
+    state: State<'_, AppState>,
+    track_uri: String,
+    title: String,
+    artist: String,
+    yt_video_id: Option<String>,
+) -> Result<u32, IpcError> {
+    Ok(state
+        .runtime
+        .start_song_radio(&track_uri, &title, &artist, yt_video_id)
+        .await?)
+}
+
+#[tauri::command]
+pub fn export_library_backup_json(state: State<'_, AppState>) -> Result<String, IpcError> {
+    Ok(state.runtime.export_library_backup_json()?)
+}
+
+#[tauri::command]
+pub fn import_library_backup_json(
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<spomori_core::domain::BackupImportReport, IpcError> {
+    Ok(state.runtime.import_library_backup_json(&json)?)
+}
+
+#[tauri::command]
+pub fn list_listening_history(
+    state: State<'_, AppState>,
+    limit: u32,
+) -> Result<Vec<spomori_core::domain::HistoryTrackItem>, IpcError> {
+    Ok(state.runtime.list_listening_history(limit)?)
+}
+
+#[tauri::command]
 pub fn set_track_audio_pin(
     state: State<'_, AppState>,
     track_uri: String,

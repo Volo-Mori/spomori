@@ -385,6 +385,27 @@ export interface BannedItem {
   createdAt: number;
 }
 
+export interface HiddenTrackItem {
+  trackUri: string;
+  title: string;
+  artist: string;
+  artworkUrl: string | null;
+  hiddenAt: number;
+}
+
+export interface BackupImportReport {
+  playlistsRestored: number;
+  hiddenTracksRestored: number;
+  removalsRestored: number;
+  artistsRestored: number;
+  historyRestored: number;
+}
+
+export interface HistoryTrackItem {
+  track: Track;
+  playedAt: number;
+}
+
 export interface BookmarkItem {
   id: number;
   trackUri: string;

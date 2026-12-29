@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, formatIpcError } from "../ipc";
-import type { AuthStatus, FollowedArtist, PlaylistSummary, SavedAlbum } from "../types";
+import type { AuthStatus, FollowedArtist, HiddenTrackItem, PlaylistSummary, SavedAlbum, Track } from "../types";
 import { pushToast } from "./ui.svelte";
 
 let autoSyncAttempted = false;
@@ -13,6 +13,8 @@ export const library = $state<{
   likedUris: Set<string>;
   downloadedUris: Set<string>;
   downloadingUris: Set<string>;
+  hiddenUris: Set<string>;
+  hiddenTracks: HiddenTrackItem[];
   savingPlaylists: Set<string>;
   playlistDownloads: Record<string, { completed: number; total: number; failed: number; active: boolean }>;
   syncing: boolean;
@@ -31,6 +33,8 @@ export const library = $state<{
   likedUris: new Set(),
   downloadedUris: new Set(),
   downloadingUris: new Set(),
+  hiddenUris: new Set(),
+  hiddenTracks: [],
   savingPlaylists: new Set(),
   playlistDownloads: {},
   syncing: false,
@@ -38,7 +42,7 @@ export const library = $state<{
 
 export async function refreshLibrary() {
   try {
-    const [playlists, liked, albums, artists, dlPage] = await Promise.all([
+    const [playlists, liked, albums, artists, dlPage, hidden] = await Promise.all([
       api.listPlaylists(),
       api.getLikedTrackUris(),
       api.listSavedAlbums(),
@@ -53,16 +57,70 @@ export async function refreshLibrary() {
           limit: 500,
         })
         .catch(() => null),
+      api.listHiddenTracks().catch(() => [] as HiddenTrackItem[]),
     ]);
     library.playlists = playlists;
     library.likedUris = new Set(liked);
     library.savedAlbums = albums;
     library.followedArtists = artists;
+    library.hiddenTracks = hidden;
+    library.hiddenUris = new Set(hidden.map((h) => h.trackUri));
     if (dlPage) {
       library.downloadedUris = new Set(dlPage.items.map((t) => t.uri));
     }
   } catch (e: unknown) {
     console.error("[spomori:library] refreshLibrary failed", e);
+  }
+}
+
+export async function hideTrack(track: Track) {
+  const nextSet = new Set(library.hiddenUris);
+  nextSet.add(track.uri);
+  library.hiddenUris = nextSet;
+  library.hiddenTracks = [
+    {
+      trackUri: track.uri,
+      title: track.title,
+      artist: track.artistsDisplay,
+      artworkUrl: track.artworkUrl,
+      hiddenAt: Date.now(),
+    },
+    ...library.hiddenTracks.filter((h) => h.trackUri !== track.uri),
+  ];
+  try {
+    await api.hideTrack(track.uri, track.title, track.artistsDisplay, track.artworkUrl);
+    pushToast(`Hidden "${track.title}"`, "info", {
+      label: "Undo",
+      onClick: () => void unhideTrack(track.uri),
+    });
+  } catch {
+    await refreshLibrary();
+    pushToast("Failed to hide song", "error");
+  }
+}
+
+export async function unhideTrack(trackUri: string) {
+  const nextSet = new Set(library.hiddenUris);
+  nextSet.delete(trackUri);
+  library.hiddenUris = nextSet;
+  library.hiddenTracks = library.hiddenTracks.filter((h) => h.trackUri !== trackUri);
+  try {
+    await api.unhideTrack(trackUri);
+    pushToast("Song unhidden");
+  } catch {
+    await refreshLibrary();
+    pushToast("Failed to unhide song", "error");
+  }
+}
+
+export async function unhideAllTracks() {
+  library.hiddenUris = new Set();
+  library.hiddenTracks = [];
+  try {
+    await api.unhideAllTracks();
+    pushToast("Unhid all songs");
+  } catch {
+    await refreshLibrary();
   }
 }
 

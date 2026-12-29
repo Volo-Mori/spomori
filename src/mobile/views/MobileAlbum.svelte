@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { ArrowLeft, MoreVertical, Play } from "lucide-svelte";
+  import { ArrowLeft, Ban, MoreVertical, Play } from "lucide-svelte";
   import { api } from "../../lib/ipc";
+  import { library } from "../../lib/stores/library.svelte";
   import { player, sendCmd } from "../../lib/stores/player.svelte";
   import { goBack, navigate } from "../../lib/stores/router.svelte";
   import { ui } from "../../lib/stores/ui.svelte";
@@ -40,12 +41,15 @@
     </div>
     <div class="px-4 space-y-1">
       {#each album.tracks as t, i (t.uri)}
-        <div class="h-[58px] flex items-center gap-3">
-          <button onclick={() => album && sendCmd({ type: "playContext", contextUri: album.uri, trackUris: album.tracks.map((x) => x.uri), startIndex: i })} class="min-w-0 flex-1 text-left cursor-pointer">
-            <div class="text-[15px] font-medium truncate {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">{t.title}</div>
-            <div class="text-[13px] text-[#b3b3b3] truncate tabular-nums">{t.artistsDisplay} · {formatDuration(t.durationMs)}</div>
+        <div class="h-[58px] flex items-center gap-3 {library.hiddenUris.has(t.uri) ? 'opacity-40' : ''}">
+          <button onclick={() => { if (library.hiddenUris.has(t.uri)) { ui.actionSheetContext = null; ui.actionSheetTrack = t; return; } album && sendCmd({ type: "playContext", contextUri: album.uri, trackUris: album.tracks.map((x) => x.uri), startIndex: i }); }} class="min-w-0 flex-1 text-left cursor-pointer">
+            <div class="text-[15px] font-medium truncate {library.hiddenUris.has(t.uri) ? 'text-[#b3b3b3]' : player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">{t.title}</div>
+            <div class="text-[13px] text-[#b3b3b3] truncate tabular-nums flex items-center gap-1.5">
+              {#if library.hiddenUris.has(t.uri)}<span class="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0"><Ban class="w-3 h-3" /> Hidden</span>{/if}
+              <span class="truncate">{t.artistsDisplay} · {formatDuration(t.durationMs)}</span>
+            </div>
           </button>
-          <button onclick={() => (ui.actionSheetTrack = t)} class="w-10 h-10 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
+          <button onclick={() => { ui.actionSheetContext = null; ui.actionSheetTrack = t; }} class="w-10 h-10 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
             <MoreVertical class="w-5 h-5" />
           </button>
         </div>

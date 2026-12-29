@@ -123,6 +123,28 @@ export const api = {
   getStorageStats: () => invoke<import("./types").StorageStats>("get_storage_stats"),
   clearTempCache: () => invoke<import("./types").StorageStats>("clear_temp_cache"),
   playSharedUrl: (url: string) => invoke<string>("play_shared_url", { url }),
+  removeTrackFromPlaylist: (playlistUri: string, trackUri: string) =>
+    invoke<number | null>("remove_track_from_playlist", { playlistUri, trackUri }),
+  restoreTrackToPlaylist: (playlistUri: string, trackUri: string, index: number | null) =>
+    invoke<void>("restore_track_to_playlist", { playlistUri, trackUri, index }),
+  countRemovedSyncedTracks: (playlistUri: string) =>
+    invoke<number>("count_removed_synced_tracks", { playlistUri }),
+  restoreSyncedPlaylistRemovals: (playlistUri: string) =>
+    invoke<number>("restore_synced_playlist_removals", { playlistUri }),
+  getLocalPlaylistUrisForTrack: (trackUri: string) =>
+    invoke<string[]>("get_local_playlist_uris_for_track", { trackUri }),
+  hideTrack: (trackUri: string, title: string, artist: string, artworkUrl: string | null) =>
+    invoke<void>("hide_track", { trackUri, title, artist, artworkUrl }),
+  unhideTrack: (trackUri: string) => invoke<void>("unhide_track", { trackUri }),
+  unhideAllTracks: () => invoke<number>("unhide_all_tracks"),
+  listHiddenTracks: () => invoke<import("./types").HiddenTrackItem[]>("list_hidden_tracks"),
+  startSongRadio: (trackUri: string, title: string, artist: string, ytVideoId: string | null) =>
+    invoke<number>("start_song_radio", { trackUri, title, artist, ytVideoId }),
+  exportLibraryBackupJson: () => invoke<string>("export_library_backup_json"),
+  importLibraryBackupJson: (json: string) =>
+    invoke<import("./types").BackupImportReport>("import_library_backup_json", { json }),
+  listListeningHistory: (limit = 100) =>
+    invoke<import("./types").HistoryTrackItem[]>("list_listening_history", { limit }),
   setTrackAudioPin: (trackUri: string, pinned: boolean) =>
     invoke<boolean>("set_track_audio_pin", { trackUri, pinned }),
   renamePlaylist: (uri: string, name: string) =>

@@ -394,6 +394,7 @@ impl PlaybackEngine {
                     sink.send_cmd(RtDspCmd::SetPlaying(false));
                 }
                 self.state.lock().unwrap().snapshot.status = PlaybackStatus::Paused;
+                self.persist_queue();
                 self.emit_state();
             }
             PlayerCommand::TogglePlayPause => {
@@ -437,11 +438,28 @@ impl PlaybackEngine {
                 } else {
                     let prev_uri = {
                         let mut st = self.state.lock().unwrap();
-                        let u = st.queue.previous();
+                        let max_hops = st.queue.entries.len().max(1);
+                        let mut found = None;
+                        for _ in 0..max_hops {
+                            let Some(u) = st.queue.previous() else { break };
+                            let banned = self
+                                .db
+                                .read(|c| {
+                                    tracks_repo::get_track(c, &u)?
+                                        .map(|t| extras_repo::is_track_banned(c, &t))
+                                        .transpose()
+                                        .map(|o| o.unwrap_or(false))
+                                })
+                                .unwrap_or(false);
+                            if !banned {
+                                found = Some(u);
+                                break;
+                            }
+                        }
                         st.snapshot.loop_a_ms = None;
                         st.snapshot.loop_b_ms = None;
                         st.snapshot.queue_index = st.queue.current_index;
-                        u
+                        found
                     };
                     self.persist_queue();
                     self.emit_queue();
@@ -838,7 +856,7 @@ impl PlaybackEngine {
         if dur_ms == 0 || pos_ms >= dur_ms {
             return;
         }
-        let (crossfade_secs, next_uri, prefer_opus, budget_bytes, replaygain_on, trim_silence, looping) = {
+        let (crossfade_secs, next_uri, prefer_opus, budget_bytes, replaygain_on, trim_silence, looping, repeat_one) = {
             let st = self.state.lock().unwrap();
             let next = st.queue.lookahead(1).into_iter().next();
             let is_loop = st.snapshot.loop_a_ms.is_some() && st.snapshot.loop_b_ms.is_some();
@@ -850,13 +868,18 @@ impl PlaybackEngine {
                 st.settings.replaygain_enabled,
                 st.settings.trim_silence,
                 is_loop,
+                st.queue.repeat_mode == crate::domain::RepeatMode::One,
             )
         };
         if looping {
             return;
         }
         let remaining_ms = dur_ms.saturating_sub(pos_ms);
-        let xfade_ms = (crossfade_secs * 1000.0) as u64;
+        let xfade_ms = if repeat_one {
+            0
+        } else {
+            (crossfade_secs * 1000.0) as u64
+        };
         let trigger_ms = (xfade_ms + 12_000).max(15_000);
         if remaining_ms > trigger_ms {
             return;
@@ -1755,6 +1778,7 @@ impl PlaybackEngine {
                     let _ = engine.db.write(|c| {
                         state_repo::update_play_history(c, row_id, listened, completed)
                     });
+                    engine.persist_queue();
                 }
 
                 if let Some(a_ms) = loop_hit_a {

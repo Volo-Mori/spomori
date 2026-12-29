@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { Heart, User } from "lucide-svelte";
+  import { Clock, Heart, User } from "lucide-svelte";
   import { api } from "../../lib/ipc";
-  import { library } from "../../lib/stores/library.svelte";
+  import { library, refreshLibrary } from "../../lib/stores/library.svelte";
   import { navigate } from "../../lib/stores/router.svelte";
   import { sendCmd } from "../../lib/stores/player.svelte";
   import type { HomeShelf, ShelfItem } from "../../lib/types";
@@ -10,6 +10,19 @@
   let shelves = $state<HomeShelf[]>([]);
   let quickPlaylists = $derived(library.playlists.slice(0, 7));
   let initial = $derived((library.auth.userName?.trim()?.[0] ?? "").toUpperCase());
+  let pullY = $state(0);
+  let refreshing = $state(false);
+  let startY = 0;
+
+  async function doRefresh() {
+    refreshing = true;
+    try {
+      await refreshLibrary();
+      shelves = await api.getHomeShelves();
+    } catch {}
+    refreshing = false;
+    pullY = 0;
+  }
 
   $effect(() => {
     library.auth.authenticated;
@@ -24,27 +37,44 @@
   }
 </script>
 
-<div class="h-full overflow-y-auto overflow-x-hidden bg-[#121212] text-white" style="padding-bottom: calc(156px + max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)));">
-  <!-- Sticky-feel top filter row (1:1 Spotify 01-home.png) -->
-  <div class="flex items-center gap-2 px-4 pt-3 pb-3">
-    <button
-      onclick={() => navigate({ view: "settings" })}
-      class="w-8 h-8 rounded-full bg-[#e9148c] text-black text-xs font-extrabold flex items-center justify-center shrink-0 overflow-hidden cursor-pointer active:scale-95 transition-transform"
-      aria-label="Profile and Settings"
-    >
-      {#if library.auth.avatarUrl}
-        <img src={library.auth.avatarUrl} alt="" referrerpolicy="no-referrer" decoding="async" class="w-full h-full object-cover" />
-      {:else if initial}
-        {initial}
-      {:else}
-        <User class="w-4 h-4 text-white" />
-      {/if}
-    </button>
-    <div class="no-scrollbar flex items-center gap-2 overflow-x-auto">
-      <button onclick={() => navigate({ view: "home" })} class="h-8 px-4 rounded-full bg-[#1db954] text-black text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">All</button>
-      <button onclick={() => navigate({ view: "search" })} class="h-8 px-4 rounded-full bg-[#2a2a2a] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">Music</button>
-      <button onclick={() => navigate({ view: "liked" })} class="h-8 px-4 rounded-full bg-[#2a2a2a] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">Liked</button>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="h-full overflow-y-auto overflow-x-hidden bg-[#121212] text-white"
+  style="padding-bottom: calc(156px + max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)));"
+  ontouchstart={(e) => { startY = (e.currentTarget as HTMLElement).scrollTop === 0 ? (e.touches[0]?.clientY ?? 0) : -1; }}
+  ontouchmove={(e) => { if (startY > 0 && (e.currentTarget as HTMLElement).scrollTop === 0) { const dy = (e.touches[0]?.clientY ?? 0) - startY; if (dy > 0) pullY = Math.min(64, dy * 0.5); } }}
+  ontouchend={() => { if (pullY >= 46 && !refreshing) { try { (window as unknown as { SpomoriAndroid?: { haptic?: (k: string) => void } }).SpomoriAndroid?.haptic?.("light"); } catch {} void doRefresh(); } else pullY = 0; startY = 0; }}
+>
+  {#if pullY > 8 || refreshing}
+    <div class="flex justify-center items-center overflow-hidden" style="height: {refreshing ? 40 : pullY}px;">
+      <span class="w-5 h-5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full {refreshing ? 'animate-spin' : ''}"></span>
     </div>
+  {/if}
+  <!-- Sticky-feel top filter row (1:1 Spotify 01-home.png) -->
+  <div class="flex items-center justify-between gap-2 px-4 pt-3 pb-3">
+    <div class="flex items-center gap-2 min-w-0">
+      <button
+        onclick={() => navigate({ view: "settings" })}
+        class="w-8 h-8 rounded-full bg-[#e9148c] text-black text-xs font-extrabold flex items-center justify-center shrink-0 overflow-hidden cursor-pointer active:scale-95 transition-transform"
+        aria-label="Profile and Settings"
+      >
+        {#if library.auth.avatarUrl}
+          <img src={library.auth.avatarUrl} alt="" referrerpolicy="no-referrer" decoding="async" class="w-full h-full object-cover" />
+        {:else if initial}
+          {initial}
+        {:else}
+          <User class="w-4 h-4 text-white" />
+        {/if}
+      </button>
+      <div class="no-scrollbar flex items-center gap-2 overflow-x-auto">
+        <button onclick={() => navigate({ view: "home" })} class="h-8 px-4 rounded-full bg-[#1db954] text-black text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">All</button>
+        <button onclick={() => navigate({ view: "search" })} class="h-8 px-4 rounded-full bg-[#2a2a2a] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">Music</button>
+        <button onclick={() => navigate({ view: "liked" })} class="h-8 px-4 rounded-full bg-[#2a2a2a] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer">Liked</button>
+      </div>
+    </div>
+    <button onclick={() => navigate({ view: "history" })} class="w-9 h-9 rounded-full flex items-center justify-center text-white/90 shrink-0 cursor-pointer" aria-label="Listening History">
+      <Clock class="w-5 h-5" />
+    </button>
   </div>
 
   <!-- Exact 1:1 Spotify 2-col 8-card quick-pick grid -->

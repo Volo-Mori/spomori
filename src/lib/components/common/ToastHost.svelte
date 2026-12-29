@@ -22,7 +22,18 @@
       {:else}
         <Info class="w-4 h-4 text-[#1db954] shrink-0" />
       {/if}
-      <span class="truncate">{t.message}</span>
+      <span class="truncate flex-1">{t.message}</span>
+      {#if t.action}
+        <button
+          type="button"
+          onclick={() => {
+            const fn = t.action!.onClick;
+            ui.toasts = ui.toasts.filter((x) => x.id !== t.id);
+            fn();
+          }}
+          class="px-2.5 py-1 rounded-full bg-[#1db954] text-black text-xs font-bold shrink-0 cursor-pointer"
+        >{t.action.label}</button>
+      {/if}
     </div>
   {/each}
 </div>
@@ -30,7 +41,7 @@
 <style>
   @media (max-width: 767px) {
     .toast-host {
-      top: calc(12px + max(env(safe-area-inset-top), var(--safe-top, 0px)));
+      top: calc(64px + max(env(safe-area-inset-top), var(--safe-top, 0px)));
       bottom: auto;
     }
   }

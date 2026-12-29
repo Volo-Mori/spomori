@@ -25,10 +25,11 @@ use cache::downloader::DownloadManager;
 use cache::UnifiedCacheManager;
 use db::{extras_repo, playlists_repo, state_repo, tracks_repo, Database};
 use domain::{
-    AlbumDetail, AppSettings, ArtistDetail, AuthStatus, BannedItem, BookmarkItem, CacheStats,
-    DedupeReport, FollowedArtist, HomeShelf, ImportReport, LibrarySyncStats, LocalScanReport,
-    LyricsDoc, MatchCandidate, PlaylistSummary, PlayerEvent, SavedAlbum, SearchResults,
-    StorageStats, TrackWindowPage, TrackWindowQuery, WrappedStats,
+    AlbumDetail, AppSettings, ArtistDetail, AuthStatus, BackupImportReport, BannedItem,
+    BookmarkItem, CacheStats, DedupeReport, FollowedArtist, HiddenTrackItem, HomeShelf,
+    ImportReport, LibrarySyncStats, LocalScanReport, LyricsDoc, MatchCandidate, PlaylistSummary,
+    PlayerEvent, SavedAlbum, SearchResults, StorageStats, TrackWindowPage, TrackWindowQuery,
+    WrappedStats,
 };
 use engine::PlaybackEngine;
 use error::CoreError;
@@ -565,6 +566,10 @@ impl SpomoriRuntime {
         }
 
         let recs = ytm::recommendations::filter_recommendations(raw_candidates, &existing, limit);
+        let recs: Vec<crate::domain::Track> = recs
+            .into_iter()
+            .filter(|t| !self.db.read(|c| extras_repo::is_track_banned(c, t)).unwrap_or(false))
+            .collect();
         if !recs.is_empty() {
             let to_upsert = recs.clone();
             let _ = self.db.write(|c| {
@@ -589,12 +594,15 @@ impl SpomoriRuntime {
         let matched = self.matcher.resolve_or_match(&seed).await?;
         let radio_tracks = self
             .ytm
-            .fetch_radio_tracks(&matched.ytm_video_id, 20)
+            .fetch_radio_tracks(&matched.ytm_video_id, 25)
             .await?;
         let mut uris = Vec::with_capacity(radio_tracks.len());
         let mut seen = std::collections::HashSet::new();
         seen.insert(seed.uri.clone());
         for t in &radio_tracks {
+            if self.db.read(|c| extras_repo::is_track_banned(c, t)).unwrap_or(false) {
+                continue;
+            }
             if seen.insert(t.uri.clone()) {
                 uris.push(t.uri.clone());
             }
@@ -610,7 +618,7 @@ impl SpomoriRuntime {
             let mut full = vec![seed.uri];
             full.extend(uris);
             let _ = self.engine.dispatch(domain::PlayerCommand::PlayContext {
-                context_uri: format!("radio:{seed_track_uri}"),
+                context_uri: format!("radio:{}", seed.title),
                 track_uris: full,
                 start_index: 0,
             });
@@ -622,6 +630,122 @@ impl SpomoriRuntime {
             }
         }
         Ok(added)
+    }
+
+    pub async fn start_song_radio(
+        &self,
+        track_uri: &str,
+        title: &str,
+        artist: &str,
+        yt_video_id: Option<String>,
+    ) -> Result<u32, CoreError> {
+        if self.db.read(|c| tracks_repo::get_track(c, track_uri))?.is_none() {
+            let seed = domain::Track {
+                uri: track_uri.to_string(),
+                source: if yt_video_id.is_some() { "ytm".into() } else { "spotify".into() },
+                source_id: yt_video_id.clone().unwrap_or_else(|| track_uri.to_string()),
+                title: title.to_string(),
+                artists: vec![domain::ArtistRef {
+                    uri: format!("name:{artist}"),
+                    name: artist.to_string(),
+                }],
+                artists_display: artist.to_string(),
+                album_uri: None,
+                album_name: String::new(),
+                track_number: None,
+                disc_number: None,
+                duration_ms: 0,
+                isrc: None,
+                explicit: false,
+                artwork_url: None,
+                accent_hex: None,
+                loudness_lufs: None,
+                replaygain_db: None,
+                is_liked: false,
+                is_pinned_audio: false,
+                matched_video_id: yt_video_id,
+            };
+            let _ = self.db.write(|c| tracks_repo::upsert_track(c, &seed));
+        }
+        self.start_radio(track_uri, true).await
+    }
+
+    pub fn remove_track_from_playlist(
+        &self,
+        playlist_uri: &str,
+        track_uri: &str,
+    ) -> Result<Option<usize>, CoreError> {
+        self.db
+            .write(|c| playlists_repo::remove_track_from_playlist(c, playlist_uri, track_uri))
+    }
+
+    pub fn restore_track_to_playlist(
+        &self,
+        playlist_uri: &str,
+        track_uri: &str,
+        index: Option<usize>,
+    ) -> Result<(), CoreError> {
+        self.db
+            .write(|c| playlists_repo::restore_track_to_playlist(c, playlist_uri, track_uri, index))
+    }
+
+    pub fn count_removed_synced_tracks(&self, playlist_uri: &str) -> Result<u32, CoreError> {
+        self.db
+            .read(|c| playlists_repo::count_removed_synced_tracks(c, playlist_uri))
+    }
+
+    pub fn restore_synced_playlist_removals(&self, playlist_uri: &str) -> Result<u32, CoreError> {
+        self.db
+            .write(|c| playlists_repo::restore_synced_playlist_removals(c, playlist_uri))
+    }
+
+    pub fn get_local_playlist_uris_for_track(&self, track_uri: &str) -> Result<Vec<String>, CoreError> {
+        self.db
+            .read(|c| playlists_repo::get_local_playlist_uris_for_track(c, track_uri))
+    }
+
+    pub fn hide_track(
+        &self,
+        track_uri: &str,
+        title: &str,
+        artist: &str,
+        artwork_url: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.db.write(|c| extras_repo::hide_track(c, track_uri, title, artist, artwork_url))?;
+        let is_current = self
+            .engine
+            .snapshot()
+            .current_track
+            .as_ref()
+            .is_some_and(|t| t.uri == track_uri);
+        if is_current {
+            let _ = self.engine.dispatch(domain::PlayerCommand::Next);
+        }
+        Ok(())
+    }
+
+    pub fn unhide_track(&self, track_uri: &str) -> Result<(), CoreError> {
+        self.db.write(|c| extras_repo::unhide_track(c, track_uri))
+    }
+
+    pub fn unhide_all_tracks(&self) -> Result<u32, CoreError> {
+        self.db.write(extras_repo::unhide_all_tracks)
+    }
+
+    pub fn list_hidden_tracks(&self) -> Result<Vec<HiddenTrackItem>, CoreError> {
+        self.db.read(extras_repo::list_hidden_tracks)
+    }
+
+    pub fn export_library_backup_json(&self) -> Result<String, CoreError> {
+        self.db.read(extras_repo::export_library_backup_json)
+    }
+
+    pub fn import_library_backup_json(&self, json: &str) -> Result<BackupImportReport, CoreError> {
+        self.db.write(|c| extras_repo::import_library_backup_json(c, json))
+    }
+
+    pub fn list_listening_history(&self, limit: u32) -> Result<Vec<domain::HistoryTrackItem>, CoreError> {
+        self.db.read(|c| tracks_repo::list_listening_history(c, limit))
     }
 
     pub fn clear_ephemeral_cache(&self) -> Result<CacheStats, CoreError> {

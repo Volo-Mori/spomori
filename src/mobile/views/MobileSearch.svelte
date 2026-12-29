@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MoreVertical, Search, User, X } from "lucide-svelte";
+  import { Ban, MoreVertical, Search, User, X } from "lucide-svelte";
   import { api } from "../../lib/ipc";
   import { library } from "../../lib/stores/library.svelte";
   import { player, sendCmd } from "../../lib/stores/player.svelte";
@@ -130,23 +130,26 @@
         <h2 class="text-[17px] font-bold mb-2">Songs</h2>
         {#each results.tracks as t (t.uri)}
           <SwipeTrackRow trackUri={t.uri} trackTitle={t.title}>
-            <div class="h-[60px] flex items-center gap-3">
+            <div class="h-[60px] flex items-center gap-3 {library.hiddenUris.has(t.uri) ? 'opacity-40' : ''}">
               <button
-                onclick={() => { pushRecent(query); (document.activeElement as HTMLElement | null)?.blur?.(); void sendCmd({ type: "playTrack", trackUri: t.uri }); }}
+                onclick={() => { if (library.hiddenUris.has(t.uri)) { ui.actionSheetContext = null; ui.actionSheetTrack = t; return; } pushRecent(query); (document.activeElement as HTMLElement | null)?.blur?.(); void sendCmd({ type: "playTrack", trackUri: t.uri }); }}
                 class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
               >
                 <SafeArt src={t.artworkUrl} videoId={t.matchedVideoId} alt={t.title} className="w-12 h-12" />
                 <div class="min-w-0 flex-1">
-                  <div class="text-[15px] font-medium truncate flex items-center gap-1.5 {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
-                    {#if player.snapshot.currentTrack?.uri === t.uri}
+                  <div class="text-[15px] font-medium truncate flex items-center gap-1.5 {library.hiddenUris.has(t.uri) ? 'text-[#b3b3b3]' : player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">
+                    {#if player.snapshot.currentTrack?.uri === t.uri && !library.hiddenUris.has(t.uri)}
                       <span class="eq-bars {player.snapshot.status === 'playing' ? '' : 'paused'}" aria-hidden="true"><span></span><span></span><span></span></span>
                     {/if}
                     <span class="truncate">{t.title}</span>
                   </div>
-                  <div class="text-[13px] text-[#b3b3b3] truncate">{t.artistsDisplay}</div>
+                  <div class="text-[13px] text-[#b3b3b3] truncate flex items-center gap-1.5">
+                    {#if library.hiddenUris.has(t.uri)}<span class="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0"><Ban class="w-3 h-3" /> Hidden</span>{/if}
+                    <span class="truncate">{t.artistsDisplay}</span>
+                  </div>
                 </div>
               </button>
-              <button onclick={() => (ui.actionSheetTrack = t)} class="w-10 h-10 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
+              <button onclick={() => { ui.actionSheetContext = null; ui.actionSheetTrack = t; }} class="w-10 h-10 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More">
                 <MoreVertical class="w-5 h-5" />
               </button>
             </div>

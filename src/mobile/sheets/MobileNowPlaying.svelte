@@ -129,8 +129,8 @@
           <ChevronDown class="w-7 h-7" />
         </button>
         <div class="text-center min-w-0 px-2">
-          <div class="text-[10px] uppercase tracking-widest text-white/75">Playing from</div>
-          <div class="text-[12px] font-bold truncate">{track.albumName || "Spomori"}</div>
+          <div class="text-[10px] uppercase tracking-widest text-white/75">{snap.contextUri?.startsWith("radio:") ? "Playing Radio from" : "Playing from"}</div>
+          <div class="text-[12px] font-bold truncate">{snap.contextUri?.startsWith("radio:") ? snap.contextUri.slice(6) : (track.albumName || "Spomori")}</div>
         </div>
         <button onclick={() => (ui.actionSheetTrack = track)} class="w-10 h-10 -mr-2 flex items-center justify-center cursor-pointer" aria-label="Track options">
           <MoreVertical class="w-5 h-5" />

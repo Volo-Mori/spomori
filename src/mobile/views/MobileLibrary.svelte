@@ -10,6 +10,9 @@
   let sortAsc = $state(false);
   let creating = $state(false);
   let draft = $state("");
+  let pullY = $state(0);
+  let refreshing = $state(false);
+  let startY = 0;
   let initial = $derived((library.auth.userName?.trim()?.[0] ?? "").toUpperCase());
   let sortedPlaylists = $derived(sortAsc ? [...library.playlists].sort((a, b) => a.name.localeCompare(b.name)) : library.playlists);
   let sortedArtists = $derived(sortAsc ? [...library.followedArtists].sort((a, b) => a.name.localeCompare(b.name)) : library.followedArtists);
@@ -31,7 +34,19 @@
   }
 </script>
 
-<div class="h-full overflow-y-auto overflow-x-hidden bg-[#121212] text-white" style="padding-bottom: calc(156px + max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)));">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="h-full overflow-y-auto overflow-x-hidden bg-[#121212] text-white"
+  style="padding-bottom: calc(156px + max(env(safe-area-inset-bottom), var(--safe-bottom, 0px)));"
+  ontouchstart={(e) => { startY = (e.currentTarget as HTMLElement).scrollTop === 0 ? (e.touches[0]?.clientY ?? 0) : -1; }}
+  ontouchmove={(e) => { if (startY > 0 && (e.currentTarget as HTMLElement).scrollTop === 0) { const dy = (e.touches[0]?.clientY ?? 0) - startY; if (dy > 0) pullY = Math.min(64, dy * 0.5); } }}
+  ontouchend={async () => { if (pullY >= 46 && !refreshing) { refreshing = true; try { (window as unknown as { SpomoriAndroid?: { haptic?: (k: string) => void } }).SpomoriAndroid?.haptic?.("light"); } catch {} await refreshLibrary(); refreshing = false; } pullY = 0; startY = 0; }}
+>
+  {#if pullY > 8 || refreshing}
+    <div class="flex justify-center items-center overflow-hidden" style="height: {refreshing ? 40 : pullY}px;">
+      <span class="w-5 h-5 border-2 border-[#1db954]/30 border-t-[#1db954] rounded-full {refreshing ? 'animate-spin' : ''}"></span>
+    </div>
+  {/if}
   <!-- Header (1:1 Spotify 03-library.png) -->
   <div class="px-4 pt-3 pb-3 flex items-center justify-between gap-2">
     <div class="flex items-center gap-3 min-w-0">

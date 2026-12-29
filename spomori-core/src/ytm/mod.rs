@@ -228,6 +228,12 @@ impl YtmAudioResolver {
         video_id: &str,
         limit: usize,
     ) -> Result<Vec<crate::domain::Track>, CoreError> {
+        let rec = recommendations::RecommendationsClient::new();
+        if let Ok(tracks) = rec.fetch_radio_next(video_id, limit).await
+            && !tracks.is_empty()
+        {
+            return Ok(tracks);
+        }
         self.rp.fetch_radio_tracks(video_id, limit).await
     }
 

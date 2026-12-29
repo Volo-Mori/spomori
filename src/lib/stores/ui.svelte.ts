@@ -1,10 +1,21 @@
 import { listen } from "@tauri-apps/api/event";
 import type { Track } from "../types";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: number;
   level: "info" | "warn" | "error";
   message: string;
+  action?: ToastAction;
+}
+
+export interface ActionSheetContext {
+  playlistUri?: string;
+  onRemoved?: (track: Track) => void;
 }
 
 let toastSeq = 1;
@@ -17,6 +28,8 @@ export const ui = $state<{
   eqOpen: boolean;
   fixMatchTrack: Track | null;
   actionSheetTrack: Track | null;
+  actionSheetContext: ActionSheetContext | null;
+  addToPlaylistTrack: Track | null;
   toasts: ToastItem[];
 }>({
   sidebarCollapsed: false,
@@ -26,16 +39,22 @@ export const ui = $state<{
   eqOpen: false,
   fixMatchTrack: null,
   actionSheetTrack: null,
+  actionSheetContext: null,
+  addToPlaylistTrack: null,
   toasts: [],
 });
 
-export function pushToast(message: string, level: "info" | "warn" | "error" = "info") {
-  if (ui.toasts.some((t) => t.message === message && t.level === level)) return;
+export function pushToast(
+  message: string,
+  level: "info" | "warn" | "error" = "info",
+  action?: ToastAction
+) {
+  if (!action && ui.toasts.some((t) => t.message === message && t.level === level)) return;
   const id = toastSeq++;
-  ui.toasts = [...ui.toasts.slice(-3), { id, level, message }];
+  ui.toasts = [...ui.toasts.slice(-3), { id, level, message, action }];
   setTimeout(() => {
     ui.toasts = ui.toasts.filter((t) => t.id !== id);
-  }, 4200);
+  }, action ? 5200 : 4200);
 }
 
 export async function initUiEvents() {

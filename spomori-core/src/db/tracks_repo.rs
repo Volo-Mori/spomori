@@ -289,7 +289,7 @@ pub fn query_window(conn: &Connection, q: &TrackWindowQuery) -> Result<TrackWind
         ),
         TrackScope::Playlist { uri } => (
             format!("FROM playlist_items pi JOIN tracks t ON t.uri = pi.track_uri {TRACK_JOINS}"),
-            "pi.playlist_uri = ?1".to_string(),
+            "pi.playlist_uri = ?1 AND NOT EXISTS (SELECT 1 FROM playlist_removed_tracks prt WHERE prt.playlist_uri = pi.playlist_uri AND prt.track_uri = pi.track_uri)".to_string(),
             Some(uri.clone()),
             match q.sort_by {
                 SortField::Position => "pi.position",
@@ -399,6 +399,31 @@ pub fn search_local_tracks(conn: &Connection, query: &str, limit: u32) -> Result
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![pat, limit as i64], track_from_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn list_listening_history(
+    conn: &Connection,
+    limit: u32,
+) -> Result<Vec<crate::domain::HistoryTrackItem>, CoreError> {
+    let sql = format!(
+        "SELECT {TRACK_SELECT_COLS}, ph.played_at
+         FROM play_history ph
+         JOIN tracks t ON t.uri = ph.track_uri {TRACK_JOINS}
+         ORDER BY ph.played_at DESC, ph.id DESC
+         LIMIT ?1"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![limit.clamp(1, 200) as i64], |r| {
+        Ok(crate::domain::HistoryTrackItem {
+            track: track_from_row(r)?,
+            played_at: r.get(21)?,
+        })
+    })?;
     let mut out = Vec::new();
     for r in rows {
         out.push(r?);

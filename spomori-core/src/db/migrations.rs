@@ -182,7 +182,22 @@ pub fn run(conn: &Connection) -> Result<(), CoreError> {
             created_at       INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_bookmarks_track ON bookmarks(track_uri);
-        CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON bookmarks(created_at DESC);",
+        CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON bookmarks(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS playlist_removed_tracks (
+            playlist_uri     TEXT NOT NULL,
+            track_uri        TEXT NOT NULL,
+            removed_at       INTEGER NOT NULL,
+            PRIMARY KEY (playlist_uri, track_uri)
+        );
+
+        CREATE TABLE IF NOT EXISTS hidden_tracks (
+            track_uri        TEXT PRIMARY KEY,
+            title            TEXT NOT NULL DEFAULT '',
+            artist           TEXT NOT NULL DEFAULT '',
+            artwork_url      TEXT,
+            hidden_at        INTEGER NOT NULL
+        );",
     )?;
 
     seed_pathfinder_hashes(conn)?;

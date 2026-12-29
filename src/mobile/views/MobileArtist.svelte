@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { ArrowLeft, BadgeCheck, MoreVertical, Play, Shuffle } from "lucide-svelte";
+  import { ArrowLeft, BadgeCheck, Ban, MoreVertical, Play, Shuffle } from "lucide-svelte";
   import { api } from "../../lib/ipc";
+  import { library } from "../../lib/stores/library.svelte";
   import { player, sendCmd } from "../../lib/stores/player.svelte";
   import { goBack, navigate } from "../../lib/stores/router.svelte";
   import { ui, pushToast } from "../../lib/stores/ui.svelte";
@@ -123,16 +124,19 @@
             <h2 class="text-[20px] font-bold mb-3">Popular</h2>
             {#each popular as t, idx (t.uri)}
               <SwipeTrackRow trackUri={t.uri} trackTitle={t.title}>
-                <div class="h-[58px] flex items-center gap-3">
+                <div class="h-[58px] flex items-center gap-3 {library.hiddenUris.has(t.uri) ? 'opacity-40' : ''}">
                   <span class="w-4 text-[13px] text-[#b3b3b3] text-center tabular-nums shrink-0">{idx + 1}</span>
-                  <button onclick={() => artist && sendCmd({ type: "playContext", contextUri: artist.uri, trackUris: artist.topTracks.map((x) => x.uri), startIndex: idx })} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer">
+                  <button onclick={() => { if (library.hiddenUris.has(t.uri)) { ui.actionSheetContext = null; ui.actionSheetTrack = t; return; } artist && sendCmd({ type: "playContext", contextUri: artist.uri, trackUris: artist.topTracks.map((x) => x.uri), startIndex: idx }); }} class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer">
                     <SafeArt src={t.artworkUrl} videoId={t.matchedVideoId} alt={t.title} className="w-[48px] h-[48px]" />
                     <div class="min-w-0 flex-1">
-                      <div class="text-[15px] font-medium truncate {player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">{t.title}</div>
-                      {#if t.albumName}<div class="text-[13px] text-[#b3b3b3] truncate">{t.albumName}</div>{/if}
+                      <div class="text-[15px] font-medium truncate {library.hiddenUris.has(t.uri) ? 'text-[#b3b3b3]' : player.snapshot.currentTrack?.uri === t.uri ? 'text-[#1db954]' : 'text-white'}">{t.title}</div>
+                      <div class="text-[13px] text-[#b3b3b3] truncate flex items-center gap-1.5">
+                        {#if library.hiddenUris.has(t.uri)}<span class="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0"><Ban class="w-3 h-3" /> Hidden</span>{/if}
+                        <span class="truncate">{t.albumName || t.artistsDisplay}</span>
+                      </div>
                     </div>
                   </button>
-                  <button onclick={() => (ui.actionSheetTrack = t)} class="w-9 h-9 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More"><MoreVertical class="w-5 h-5" /></button>
+                  <button onclick={() => { ui.actionSheetContext = null; ui.actionSheetTrack = t; }} class="w-9 h-9 flex items-center justify-center text-[#b3b3b3] shrink-0 cursor-pointer" aria-label="More"><MoreVertical class="w-5 h-5" /></button>
                 </div>
               </SwipeTrackRow>
             {/each}

@@ -22,6 +22,10 @@
     ((window as unknown as { __SPOMORI_WINDOW__?: string }).__SPOMORI_WINDOW__ === "mini" ||
       window.location.hash === "#mini" ||
       new URLSearchParams(window.location.search).get("window") === "mini");
+  const isMobileApp =
+    typeof window !== "undefined" &&
+    !isMiniWindow &&
+    (/Android/i.test(navigator.userAgent) || window.innerWidth < 768);
   let route = $derived(currentRoute());
   let cinemaOpen = $state(false);
   let bookmarksOpen = $state(false);
@@ -31,6 +35,7 @@
   let lastMetaKey = "";
   let lastMetaPushMs = 0;
   $effect(() => {
+    if (isMobileApp) return;
     const t = player.snapshot.currentTrack;
     const playing = player.snapshot.status === "playing";
     const pos = Math.floor(player.snapshot.positionMs);
@@ -64,6 +69,7 @@
   });
 
   onMount(() => {
+    if (isMobileApp) return;
     initPlayerStore();
     initLibraryStore();
     initUiEvents();
@@ -184,6 +190,10 @@
 
 {#if isMiniWindow}
   {#await import("./lib/views/MiniPlayer.svelte") then M}
+    <M.default />
+  {/await}
+{:else if isMobileApp}
+  {#await import("./mobile/MobileApp.svelte") then M}
     <M.default />
   {/await}
 {:else}

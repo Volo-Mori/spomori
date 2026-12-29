@@ -14,23 +14,20 @@
   } = $props();
 
   let failed = $state(false);
-  let loaded = $state(false);
   $effect(() => {
     src;
     failed = false;
-    loaded = false;
   });
 </script>
 
-<div class="relative overflow-hidden bg-white/[0.06] shrink-0 flex items-center justify-center {rounded} {className}">
+<div class="relative overflow-hidden bg-[#282828] shrink-0 flex items-center justify-center {rounded} {className}">
   {#if src && !failed}
     <img
       {src}
       {alt}
-      loading="lazy"
       decoding="async"
-      class="w-full h-full object-cover transition-opacity duration-200 {loaded ? 'opacity-100' : 'opacity-0'}"
-      onload={() => (loaded = true)}
+      referrerpolicy="no-referrer"
+      class="w-full h-full object-cover"
       onerror={() => (failed = true)}
     />
   {:else}

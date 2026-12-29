@@ -1563,4 +1563,46 @@ mod tests {
         assert_eq!(out.len(), payload.len());
         assert_eq!(sha256_bytes(&out), expected_sha);
     }
+
+    #[test]
+    fn mock_server_streams_over_2mb_and_recovers_at_1mb_boundary() {
+        let payload = Arc::new(deterministic_payload(2_200_000)); // > 2 MiB
+        let total = payload.len() as u64;
+        let expected_sha = sha256_bytes(&payload);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let fault_injected = Arc::new(AtomicBool::new(false));
+
+        let p_srv = payload.clone();
+        let fi = fault_injected.clone();
+        let (url, recorded) = rt.block_on(spawn_mock_range_server(move |req, _| {
+            let Some(rng) = req.range.as_deref() else {
+                return (400, None, Vec::new());
+            };
+            let Some((s, e)) = parse_range_bounds(rng) else {
+                return (400, None, Vec::new());
+            };
+            if s >= total {
+                return (416, Some(format!("bytes */{total}")), Vec::new());
+            }
+            // Inject a transient 503 right at the ~1 MiB boundary (~60s mark) once
+            if s <= 1_048_576 && e >= 1_048_576 && !fi.swap(true, Ordering::AcqRel) {
+                return (503, None, Vec::new());
+            }
+            let e = e.min(total - 1);
+            (
+                206,
+                Some(format!("bytes {s}-{e}/{total}")),
+                p_srv[s as usize..=e as usize].to_vec(),
+            )
+        }));
+
+        let (_dir, mut src) = open_mock_env(&rt, url, Some(total));
+        let mut out = Vec::new();
+        src.read_to_end(&mut out).unwrap();
+
+        assert!(fault_injected.load(Ordering::Acquire), "1 MiB fault must have fired");
+        assert_eq!(out.len(), payload.len(), "no premature EOF or restart allowed");
+        assert_eq!(sha256_bytes(&out), expected_sha, "byte continuity must match SHA-256");
+        assert!(recorded.lock().unwrap().len() >= 9, "expected multi-chunk requests across > 2 MiB");
+    }
 }

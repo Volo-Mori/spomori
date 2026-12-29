@@ -279,3 +279,37 @@ pub enum PlayerEvent {
         message: String,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_gen_epoch_and_tick_serialize_safely() {
+        let snap = PlaybackSnapshot::default();
+        assert_eq!(snap.playback_gen, 0);
+        assert_eq!(snap.position_ms, 0);
+
+        let tick = PlayerEvent::Tick {
+            position_ms: 1_234,
+            duration_ms: 218_000,
+            buffered_ms: 24_000,
+            is_playing: true,
+            playback_gen: 7,
+            track_uri: "spotify:track:abc".into(),
+        };
+        let json = serde_json::to_value(&tick).unwrap();
+        assert_eq!(json["type"], "tick");
+        assert_eq!(json["playbackGen"], 7);
+        assert_eq!(json["trackUri"], "spotify:track:abc");
+        assert_eq!(json["positionMs"], 1_234);
+
+        // Simulated stale-tick drop guard: older epoch or mismatched URI is rejected
+        let active_gen = 7u64;
+        let active_uri = "spotify:track:abc";
+        let accept = |g: u64, u: &str| g >= active_gen && u == active_uri;
+        assert!(!accept(6, active_uri));
+        assert!(!accept(7, "spotify:track:old"));
+        assert!(accept(7, active_uri));
+    }
+}

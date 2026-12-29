@@ -26,6 +26,7 @@ import type {
   ResolverStatus,
   SavedAlbum,
   SearchResults,
+  Track,
   TrackWindowPage,
   TrackWindowQuery,
   WrappedStats,
@@ -127,6 +128,10 @@ export const api = {
     invoke<boolean>("download_track", { trackUri }),
   downloadPlaylist: (playlistUri: string) =>
     invoke<number>("download_playlist", { playlistUri }),
+  cancelPlaylistDownload: (playlistUri: string) =>
+    invoke<void>("cancel_playlist_download", { playlistUri }),
+  getPlaylistRecommendations: (playlistUri: string, seedOffset: number, limit = 18) =>
+    invoke<Track[]>("get_playlist_recommendations", { playlistUri, seedOffset, limit }),
   startRadio: (trackUri: string, playImmediately = true) =>
     invoke<number>("start_radio", { trackUri, playImmediately }),
   getResolverStatus: () => invoke<ResolverStatus>("get_resolver_status"),

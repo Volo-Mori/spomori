@@ -387,6 +387,68 @@ impl SpomoriRuntime {
         Ok(count)
     }
 
+    pub fn cancel_playlist_download(&self, playlist_uri: &str) {
+        self.downloader.cancel_playlist_download(playlist_uri);
+    }
+
+    pub async fn get_playlist_recommendations(
+        &self,
+        playlist_uri: &str,
+        seed_offset: u32,
+        limit: usize,
+    ) -> Result<Vec<crate::domain::Track>, CoreError> {
+        let existing_uris = self
+            .db
+            .read(|c| playlists_repo::get_playlist_track_uris(c, playlist_uri))?;
+        let mut existing = Vec::with_capacity(existing_uris.len());
+        for u in &existing_uris {
+            if let Ok(Some(t)) = self.db.read(|c| tracks_repo::get_track(c, u)) {
+                existing.push(t);
+            }
+        }
+        if existing.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Pick 2 diverse seed tracks rotating deterministically with seed_offset
+        let n = existing.len();
+        let idx1 = (seed_offset as usize * 3) % n;
+        let idx2 = (idx1 + (n / 2).max(1)) % n;
+        let seeds = if idx1 == idx2 {
+            vec![existing[idx1].clone()]
+        } else {
+            vec![existing[idx1].clone(), existing[idx2].clone()]
+        };
+
+        let rec_client = ytm::recommendations::RecommendationsClient::new();
+        let mut raw_candidates = Vec::new();
+        for seed in seeds {
+            let vid = match seed.matched_video_id.clone() {
+                Some(v) if !v.is_empty() => v,
+                _ if seed.source == "ytm" && !seed.source_id.is_empty() => seed.source_id.clone(),
+                _ => match self.matcher.resolve_or_match(&seed).await {
+                    Ok(m) => m.ytm_video_id,
+                    Err(_) => continue,
+                },
+            };
+            if let Ok(batch) = rec_client.fetch_radio_next(&vid, limit.max(12)).await {
+                raw_candidates.extend(batch);
+            }
+        }
+
+        let recs = ytm::recommendations::filter_recommendations(raw_candidates, &existing, limit);
+        if !recs.is_empty() {
+            let to_upsert = recs.clone();
+            let _ = self.db.write(|c| {
+                for t in &to_upsert {
+                    let _ = tracks_repo::upsert_track(c, t);
+                }
+                Ok(())
+            });
+        }
+        Ok(recs)
+    }
+
     pub async fn start_radio(
         &self,
         seed_track_uri: &str,

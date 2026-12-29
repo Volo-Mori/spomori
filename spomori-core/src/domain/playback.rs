@@ -255,6 +255,20 @@ pub enum PlayerEvent {
         done: u32,
         total: u32,
     },
+    #[serde(rename_all = "camelCase")]
+    PlaylistDownloadProgress {
+        playlist_uri: String,
+        current_track_uri: Option<String>,
+        completed: u32,
+        total: u32,
+        failed: u32,
+        active: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    TrackDownloadState {
+        track_uri: String,
+        state: String,
+    },
     Warning {
         code: String,
         message: String,

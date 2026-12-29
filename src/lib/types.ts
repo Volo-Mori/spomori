@@ -134,6 +134,8 @@ export type EqPreset =
   | "rock"
   | "treble"
   | "lateNight"
+  | "hiFiClarity"
+  | "deepPunch"
   | "custom";
 
 export const EQ_FREQUENCIES = [

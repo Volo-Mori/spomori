@@ -1,6 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -62,6 +62,7 @@ pub struct DownloadManager {
     events: broadcast::Sender<PlayerEvent>,
     sem: Arc<Semaphore>,
     in_flight: Arc<Mutex<HashSet<String>>>,
+    playlist_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 impl DownloadManager {
@@ -87,6 +88,15 @@ impl DownloadManager {
             events,
             sem: Arc::new(Semaphore::new(1)), // Polite single stream avoids starving live playback
             in_flight: Arc::new(Mutex::new(HashSet::new())),
+            playlist_cancels: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn cancel_playlist_download(&self, playlist_uri: &str) {
+        if let Ok(map) = self.playlist_cancels.lock()
+            && let Some(flag) = map.get(playlist_uri)
+        {
+            flag.store(true, Ordering::Release);
         }
     }
 
@@ -199,17 +209,62 @@ impl DownloadManager {
         prefer_opus: bool,
         budget_bytes: u64,
     ) {
+        // Cancel any previous batch download for this same playlist cleanly
+        self.cancel_playlist_download(&playlist_uri);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut map) = self.playlist_cancels.lock() {
+            map.insert(playlist_uri.clone(), cancel_flag.clone());
+        }
+
         let mgr = self.clone();
         let job_id = playlist_uri;
         let total = track_uris.len() as u32;
+        let _ = mgr.events.send(PlayerEvent::PlaylistDownloadProgress {
+            playlist_uri: job_id.clone(),
+            current_track_uri: track_uris.first().cloned(),
+            completed: 0,
+            total,
+            failed: 0,
+            active: total > 0,
+        });
+
         self.rt.spawn(async move {
             let mut done = 0u32;
+            let mut failed = 0u32;
             let mut consecutive_failures = 0u32;
             for uri in track_uris {
+                if cancel_flag.load(Ordering::Acquire) {
+                    tracing::info!("playlist download cancelled for {job_id}");
+                    break;
+                }
+                let _ = mgr.events.send(PlayerEvent::TrackDownloadState {
+                    track_uri: uri.clone(),
+                    state: "downloading".into(),
+                });
+                let _ = mgr.events.send(PlayerEvent::PlaylistDownloadProgress {
+                    playlist_uri: job_id.clone(),
+                    current_track_uri: Some(uri.clone()),
+                    completed: done,
+                    total,
+                    failed,
+                    active: true,
+                });
+
                 match mgr.download_track(&uri, prefer_opus, budget_bytes).await {
-                    Ok(_) => consecutive_failures = 0,
+                    Ok(_) => {
+                        consecutive_failures = 0;
+                        let _ = mgr.events.send(PlayerEvent::TrackDownloadState {
+                            track_uri: uri.clone(),
+                            state: "downloaded".into(),
+                        });
+                    }
                     Err(e) => {
                         consecutive_failures += 1;
+                        failed += 1;
+                        let _ = mgr.events.send(PlayerEvent::TrackDownloadState {
+                            track_uri: uri.clone(),
+                            state: "failed".into(),
+                        });
                         tracing::warn!("playlist download skipped {uri}: {e}");
                         if consecutive_failures >= MAX_PLAYLIST_CONSECUTIVE_FAILURES {
                             tracing::warn!(
@@ -220,16 +275,29 @@ impl DownloadManager {
                     }
                 }
                 done += 1;
-                let _ = mgr.events.send(PlayerEvent::ImportProgress {
-                    job_id: job_id.clone(),
-                    stage: "Downloading offline".into(),
-                    done,
+                let _ = mgr.events.send(PlayerEvent::PlaylistDownloadProgress {
+                    playlist_uri: job_id.clone(),
+                    current_track_uri: Some(uri),
+                    completed: done,
                     total,
+                    failed,
+                    active: done < total,
                 });
                 if done < total {
                     tokio::time::sleep(Duration::from_millis(BATCH_PACING_MS)).await;
                 }
             }
+            if let Ok(mut map) = mgr.playlist_cancels.lock() {
+                map.remove(&job_id);
+            }
+            let _ = mgr.events.send(PlayerEvent::PlaylistDownloadProgress {
+                playlist_uri: job_id,
+                current_track_uri: None,
+                completed: done,
+                total,
+                failed,
+                active: false,
+            });
         });
     }
 }

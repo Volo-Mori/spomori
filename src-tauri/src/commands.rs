@@ -651,6 +651,25 @@ pub async fn pre_resolve_track(
     Ok(state.runtime.pre_resolve_track(&track_uri).await?)
 }
 
+#[tauri::command]
+pub fn cancel_playlist_download(state: State<'_, AppState>, playlist_uri: String) {
+    state.runtime.cancel_playlist_download(&playlist_uri);
+}
+
+#[tauri::command]
+pub async fn get_playlist_recommendations(
+    state: State<'_, AppState>,
+    playlist_uri: String,
+    seed_offset: u32,
+    limit: Option<u32>,
+) -> Result<Vec<spomori_core::domain::Track>, IpcError> {
+    let lim = limit.unwrap_or(18).clamp(1, 30) as usize;
+    Ok(state
+        .runtime
+        .get_playlist_recommendations(&playlist_uri, seed_offset, lim)
+        .await?)
+}
+
 // --- M3 Android: 1-Tap Desktop <-> Android LAN Sync ---
 
 #[tauri::command]

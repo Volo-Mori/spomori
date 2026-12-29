@@ -102,20 +102,22 @@ impl StereoGraphicEq {
     }
 }
 
-/// Transparent soft-clip ceiling at -0.1 dBFS to guarantee zero harsh digital clipping.
-/// Non-finite inputs (NaN/Inf) are safely flushed to 0.0 and output is hard-clamped to [-1.0, 1.0].
+/// Transparent soft-knee tanh true-peak limiter with -0.8 dBTP ceiling (0.912).
+/// Keeps bass punchy without harsh clipping; flushes NaN/Inf/denormals to 0.0.
 #[inline]
 pub fn soft_limit(x: f32) -> f32 {
     if !x.is_finite() {
         return 0.0;
     }
-    const THRESH: f32 = 0.95;
+    const THRESH: f32 = 0.80;
+    const CEILING: f32 = 0.912; // -0.8 dBTP
     let abs = x.abs();
     if abs <= THRESH {
         if abs < 1e-20 { 0.0 } else { x }
     } else {
+        let span = CEILING - THRESH;
         let excess = abs - THRESH;
-        (x.signum() * (THRESH + (1.0 - THRESH) * (excess / (1.0 - THRESH)).tanh())).clamp(-1.0, 1.0)
+        (x.signum() * (THRESH + span * (excess / span).tanh())).clamp(-CEILING, CEILING)
     }
 }
 
@@ -153,7 +155,7 @@ mod tests {
         };
         assert_eq!(cfg.effective_preamp_db(), -12.0);
         let lim = soft_limit(2.5);
-        assert!(lim <= 1.0 && lim > 0.95);
+        assert!(lim <= 0.913 && lim > 0.90);
     }
 
     #[test]
@@ -215,8 +217,8 @@ mod tests {
         assert_eq!(soft_limit(f32::NEG_INFINITY), 0.0);
         assert_eq!(soft_limit(1e-30), 0.0);
         assert_eq!(soft_limit(0.0), 0.0);
-        assert!(soft_limit(100.0) <= 1.0 && soft_limit(100.0) > 0.95);
-        assert!(soft_limit(-100.0) >= -1.0 && soft_limit(-100.0) < -0.95);
+        assert!(soft_limit(100.0) <= 0.913 && soft_limit(100.0) > 0.90);
+        assert!(soft_limit(-100.0) >= -0.913 && soft_limit(-100.0) < -0.90);
     }
 
     #[test]

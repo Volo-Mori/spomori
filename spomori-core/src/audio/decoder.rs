@@ -67,10 +67,23 @@ pub fn chunk_rms(frames: &[StereoFrame]) -> f32 {
     (sum_sq / (frames.len() * 2) as f32).sqrt()
 }
 
+/// 4-point Catmull-Rom cubic Hermite stereo resampler for crisp, airy 44.1 kHz -> 48 kHz conversion.
 struct StereoResampler {
     ratio: f64,
     pos: f64,
-    prev: StereoFrame,
+    h0: StereoFrame,
+    h1: StereoFrame,
+    h2: StereoFrame,
+}
+
+#[inline]
+fn cubic_hermite(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
+    let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
+    let c = -0.5 * p0 + 0.5 * p2;
+    let d = p1;
+    let y = ((a * t + b) * t + c) * t + d;
+    if y.is_finite() { y } else { 0.0 }
 }
 
 impl StereoResampler {
@@ -81,7 +94,9 @@ impl StereoResampler {
         Some(Self {
             ratio: src_rate as f64 / dst_rate as f64,
             pos: 0.0,
-            prev: [0.0, 0.0],
+            h0: [0.0, 0.0],
+            h1: [0.0, 0.0],
+            h2: [0.0, 0.0],
         })
     }
 
@@ -90,15 +105,47 @@ impl StereoResampler {
             return;
         }
         let len = input.len();
+        let at = |i: isize, h0: StereoFrame, h1: StereoFrame, h2: StereoFrame| -> StereoFrame {
+            if i == -3 {
+                h0
+            } else if i == -2 {
+                h1
+            } else if i == -1 {
+                h2
+            } else if i < 0 {
+                h0
+            } else if (i as usize) < len {
+                input[i as usize]
+            } else {
+                input[len - 1]
+            }
+        };
         while self.pos < len as f64 {
-            let idx = self.pos.floor() as usize;
-            let frac = (self.pos - idx as f64) as f32;
-            let p0 = if idx == 0 { self.prev } else { input[idx - 1] };
-            let p1 = input[idx];
-            out.push([p0[0] + (p1[0] - p0[0]) * frac, p0[1] + (p1[1] - p0[1]) * frac]);
+            let idx = self.pos.floor() as isize;
+            let t = (self.pos - idx as f64) as f32;
+            let p0 = at(idx - 2, self.h0, self.h1, self.h2);
+            let p1 = at(idx - 1, self.h0, self.h1, self.h2);
+            let p2 = at(idx, self.h0, self.h1, self.h2);
+            let p3 = at(idx + 1, self.h0, self.h1, self.h2);
+            out.push([
+                cubic_hermite(p0[0], p1[0], p2[0], p3[0], t),
+                cubic_hermite(p0[1], p1[1], p2[1], p3[1], t),
+            ]);
             self.pos += self.ratio;
         }
-        self.prev = input[len - 1];
+        if len >= 3 {
+            self.h0 = input[len - 3];
+            self.h1 = input[len - 2];
+            self.h2 = input[len - 1];
+        } else if len == 2 {
+            self.h0 = self.h2;
+            self.h1 = input[0];
+            self.h2 = input[1];
+        } else {
+            self.h0 = self.h1;
+            self.h1 = self.h2;
+            self.h2 = input[0];
+        }
         self.pos -= len as f64;
     }
 }

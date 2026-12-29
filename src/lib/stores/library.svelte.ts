@@ -14,6 +14,7 @@ export const library = $state<{
   downloadedUris: Set<string>;
   downloadingUris: Set<string>;
   savingPlaylists: Set<string>;
+  playlistDownloads: Record<string, { completed: number; total: number; failed: number; active: boolean }>;
   syncing: boolean;
 }>({
   auth: {
@@ -31,6 +32,7 @@ export const library = $state<{
   downloadedUris: new Set(),
   downloadingUris: new Set(),
   savingPlaylists: new Set(),
+  playlistDownloads: {},
   syncing: false,
 });
 
@@ -74,6 +76,46 @@ export async function initLibraryStore() {
 
   await listen("spomori://library-updated", async () => {
     await refreshLibrary();
+  });
+
+  await listen<{
+    playlistUri: string;
+    currentTrackUri: string | null;
+    completed: number;
+    total: number;
+    failed: number;
+    active: boolean;
+  }>("spomori://playlist-download-progress", (e) => {
+    const p = e.payload;
+    library.playlistDownloads = {
+      ...library.playlistDownloads,
+      [p.playlistUri]: {
+        completed: p.completed,
+        total: p.total,
+        failed: p.failed,
+        active: p.active,
+      },
+    };
+    const nextSaving = new Set(library.savingPlaylists);
+    if (p.active) nextSaving.add(p.playlistUri);
+    else nextSaving.delete(p.playlistUri);
+    library.savingPlaylists = nextSaving;
+  });
+
+  await listen<{ trackUri: string; state: string }>("spomori://track-download-state", (e) => {
+    const { trackUri, state } = e.payload;
+    const ing = new Set(library.downloadingUris);
+    const done = new Set(library.downloadedUris);
+    if (state === "downloading") {
+      ing.add(trackUri);
+    } else if (state === "downloaded") {
+      ing.delete(trackUri);
+      done.add(trackUri);
+    } else if (state === "failed") {
+      ing.delete(trackUri);
+    }
+    library.downloadingUris = ing;
+    library.downloadedUris = done;
   });
 
   await listen<AuthStatus>("spomori://auth-state", async (e) => {

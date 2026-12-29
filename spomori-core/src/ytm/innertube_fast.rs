@@ -136,13 +136,15 @@ struct StreamingData {
     adaptive_formats: Option<Vec<AdaptiveFormat>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct AdaptiveFormat {
     itag: Option<u32>,
     url: Option<String>,
     #[serde(rename = "mimeType")]
     mime_type: Option<String>,
     bitrate: Option<u64>,
+    #[serde(rename = "averageBitrate")]
+    average_bitrate: Option<u64>,
     #[serde(rename = "contentLength")]
     content_length: Option<String>,
     #[serde(rename = "loudnessDb")]
@@ -489,6 +491,29 @@ impl InnerTubeFastResolver {
     }
 }
 
+/// Strict audiophile ranking for adaptive audio streams:
+/// prioritizes `itag 774` (256k Opus) > `251` (128-160k Opus) > `141` (256k AAC) > `140` (128k AAC)
+/// > `250` > `249` > `139` > `599/600`, using bitrate descending as tie-breaker.
+fn format_quality_rank(f: &AdaptiveFormat, prefer_opus: bool) -> (u8, i64) {
+    let itag_tier = match f.itag {
+        Some(774) => 8,
+        Some(251) => if prefer_opus { 7 } else { 5 },
+        Some(141) => if prefer_opus { 6 } else { 7 },
+        Some(140) => if prefer_opus { 5 } else { 6 },
+        Some(250) => 4,
+        Some(249) => 3,
+        Some(139) => 2,
+        Some(599 | 600) => 1,
+        _ => {
+            let mime = f.mime_type.as_deref().unwrap_or("");
+            let is_opus = mime.contains("opus") || mime.contains("webm");
+            if is_opus == prefer_opus { 5 } else { 4 }
+        }
+    };
+    let br = f.average_bitrate.or(f.bitrate).unwrap_or(0) as i64;
+    (itag_tier, br)
+}
+
 fn pick_best_audio_format(
     formats: &[AdaptiveFormat],
     video_id: &str,
@@ -502,16 +527,7 @@ fn pick_best_audio_format(
                     .as_deref()
                     .is_some_and(|m| m.starts_with("audio/"))
         })
-        .max_by_key(|f| {
-            let mime = f.mime_type.as_deref().unwrap_or("");
-            let is_opus = mime.contains("opus") || mime.contains("webm");
-            let codec_rank = if prefer_opus {
-                i64::from(is_opus) * 1_000_000
-            } else {
-                i64::from(!is_opus) * 1_000_000
-            };
-            codec_rank + f.bitrate.unwrap_or(0) as i64
-        })?;
+        .max_by_key(|f| format_quality_rank(f, prefer_opus))?;
 
     let url = best.url.clone()?;
     let raw_mime = best.mime_type.as_deref().unwrap_or("audio/webm");
@@ -546,13 +562,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picks_opus_when_preferred_and_skips_ciphered_formats() {
+    fn picks_highest_bitrate_and_skips_ciphered_formats() {
         let formats = vec![
             AdaptiveFormat {
                 itag: Some(251),
                 url: None, // ciphered — must be skipped!
                 mime_type: Some("audio/webm; codecs=\"opus\"".into()),
                 bitrate: Some(160_000),
+                average_bitrate: None,
                 content_length: Some("3000000".into()),
                 loudness_db: Some(-12.5),
             },
@@ -561,6 +578,7 @@ mod tests {
                 url: Some("https://rr1.googlevideo.com/videoplayback?expire=2000000000".into()),
                 mime_type: Some("audio/webm; codecs=\"opus\"".into()),
                 bitrate: Some(72_000),
+                average_bitrate: None,
                 content_length: Some("1500000".into()),
                 loudness_db: Some(-14.0),
             },
@@ -569,20 +587,48 @@ mod tests {
                 url: Some("https://rr1.googlevideo.com/videoplayback?expire=2000000000".into()),
                 mime_type: Some("audio/mp4; codecs=\"mp4a.40.2\"".into()),
                 bitrate: Some(128_000),
+                average_bitrate: None,
                 content_length: Some("2500000".into()),
                 loudness_db: Some(-14.0),
             },
         ];
 
-        let opus = pick_best_audio_format(&formats, "abc", true).unwrap();
-        assert_eq!(opus.itag, Some(250));
-        assert_eq!(opus.mime_type, "audio/webm");
-        assert_eq!(opus.source_backend, "innertube-fast");
-        assert_eq!(opus.expires_at_unix_ms, 2_000_000_000_000);
+        // Audiophile ranker picks 140 (128k AAC) over low-bitrate 250 (72k Opus)
+        let best = pick_best_audio_format(&formats, "abc", true).unwrap();
+        assert_eq!(best.itag, Some(140));
+        assert_eq!(best.mime_type, "audio/mp4");
+        assert_eq!(best.source_backend, "innertube-fast");
+        assert_eq!(best.expires_at_unix_ms, 2_000_000_000_000);
 
         let aac = pick_best_audio_format(&formats, "abc", false).unwrap();
         assert_eq!(aac.itag, Some(140));
         assert_eq!(aac.mime_type, "audio/mp4");
+    }
+
+    #[test]
+    fn picks_highest_bitrate_itag_order() {
+        let mk = |itag: u32, mime: &str, br: u64| AdaptiveFormat {
+            itag: Some(itag),
+            url: Some("https://rr1.googlevideo.com/videoplayback?expire=2000000000".into()),
+            mime_type: Some(mime.into()),
+            bitrate: Some(br),
+            average_bitrate: Some(br),
+            content_length: Some("3000000".into()),
+            loudness_db: None,
+        };
+        let all = vec![
+            mk(139, "audio/mp4", 48_000),
+            mk(249, "audio/webm; codecs=\"opus\"", 50_000),
+            mk(250, "audio/webm; codecs=\"opus\"", 70_000),
+            mk(140, "audio/mp4", 128_000),
+            mk(141, "audio/mp4", 256_000),
+            mk(251, "audio/webm; codecs=\"opus\"", 160_000),
+            mk(774, "audio/webm; codecs=\"opus\"", 256_000),
+        ];
+        assert_eq!(pick_best_audio_format(&all, "x", true).unwrap().itag, Some(774));
+        let no_774: Vec<_> = all.iter().filter(|f| f.itag != Some(774)).cloned().collect();
+        assert_eq!(pick_best_audio_format(&no_774, "x", true).unwrap().itag, Some(251));
+        assert_eq!(pick_best_audio_format(&no_774, "x", false).unwrap().itag, Some(141));
     }
 
     #[test]
@@ -641,6 +687,7 @@ mod tests {
                 url: Some("https://rr1.googlevideo.com/videoplayback?mime=audio".into()),
                 mime_type: Some("audio/webm; codecs=\"opus\"".into()),
                 bitrate: Some(70_000),
+                average_bitrate: None,
                 content_length: None,
                 loudness_db: None,
             },
@@ -649,6 +696,7 @@ mod tests {
                 url: Some("https://rr1.googlevideo.com/videoplayback?mime=audio".into()),
                 mime_type: Some("audio/webm; codecs=\"opus\"".into()),
                 bitrate: Some(160_000),
+                average_bitrate: None,
                 content_length: None, // missing contentLength allowed
                 loudness_db: Some(-10.0),
             },
@@ -657,6 +705,7 @@ mod tests {
                 url: Some("https://rr1.googlevideo.com/videoplayback?mime=video".into()),
                 mime_type: Some("video/mp4".into()),
                 bitrate: Some(900_000),
+                average_bitrate: None,
                 content_length: Some("5000000".into()),
                 loudness_db: None,
             },
@@ -665,6 +714,7 @@ mod tests {
                 url: Some("ftp://invalid.example/audio".into()),
                 mime_type: Some("audio/webm".into()),
                 bitrate: Some(999_000),
+                average_bitrate: None,
                 content_length: Some("5000000".into()),
                 loudness_db: None,
             },

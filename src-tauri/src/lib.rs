@@ -158,6 +158,8 @@ pub fn run() {
             commands::rename_playlist,
             commands::download_track,
             commands::download_playlist,
+            commands::cancel_playlist_download,
+            commands::get_playlist_recommendations,
             commands::start_radio,
             commands::get_resolver_status,
             commands::reset_rustypipe_breaker,

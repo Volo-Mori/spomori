@@ -20,6 +20,8 @@
     { id: "rock", label: "Rock" },
     { id: "treble", label: "Treble" },
     { id: "lateNight", label: "Late Night" },
+    { id: "hiFiClarity", label: "Hi-Fi Clarity" },
+    { id: "deepPunch", label: "Deep Punch" },
   ];
 
   const BAND_HZ = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];

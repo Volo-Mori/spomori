@@ -206,7 +206,7 @@
   </div>
 
   <!-- SQLite-Windowed Virtual Scroll Area (handles 10,000+ rows at 60fps) -->
-  <div bind:this={containerEl} onscroll={onScroll} class="flex-1 overflow-y-auto px-3 py-1">
+  <div bind:this={containerEl} onscroll={onScroll} class="md:flex-1 md:overflow-y-auto px-3 py-1">
     {#if totalCount === 0 && !loading}
       <div class="text-sm text-[#727272] text-center py-16">
         No tracks here yet. Sync Spotify or import a playlist to get started.

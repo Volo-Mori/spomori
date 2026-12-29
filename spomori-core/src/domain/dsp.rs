@@ -14,6 +14,8 @@ pub enum EqPreset {
     Rock,
     Treble,
     LateNight,
+    HiFiClarity,
+    DeepPunch,
     Custom,
 }
 
@@ -27,6 +29,8 @@ impl EqPreset {
             Self::Rock => [4.0, 3.0, 1.5, -1.0, -2.0, 0.5, 2.5, 3.5, 3.5, 3.0],
             Self::Treble => [-1.0, -0.5, 0.0, 0.0, 0.5, 1.5, 3.0, 4.5, 5.5, 6.0],
             Self::LateNight => [2.5, 2.0, 1.0, 0.5, 0.0, -0.5, -1.0, -2.0, -3.5, -4.5],
+            Self::HiFiClarity => [1.5, 1.0, 0.0, -0.5, 0.0, 0.5, 1.5, 2.5, 3.0, 3.5],
+            Self::DeepPunch => [5.5, 4.5, 2.5, 0.0, -1.0, 0.0, 1.0, 2.0, 2.5, 2.0],
             Self::Custom => [0.0; 10],
         }
     }

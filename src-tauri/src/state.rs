@@ -219,6 +219,38 @@ pub fn spawn_event_bridge(
                             }),
                         );
                     }
+                    spomori_core::domain::PlayerEvent::PlaylistDownloadProgress {
+                        playlist_uri,
+                        current_track_uri,
+                        completed,
+                        total,
+                        failed,
+                        active,
+                    } => {
+                        let _ = app.emit(
+                            "spomori://playlist-download-progress",
+                            serde_json::json!({
+                                "playlistUri": playlist_uri,
+                                "currentTrackUri": current_track_uri,
+                                "completed": completed,
+                                "total": total,
+                                "failed": failed,
+                                "active": active
+                            }),
+                        );
+                    }
+                    spomori_core::domain::PlayerEvent::TrackDownloadState {
+                        track_uri,
+                        state,
+                    } => {
+                        let _ = app.emit(
+                            "spomori://track-download-state",
+                            serde_json::json!({
+                                "trackUri": track_uri,
+                                "state": state
+                            }),
+                        );
+                    }
                     spomori_core::domain::PlayerEvent::Warning { code, message } => {
                         let _ = app.emit(
                             "spomori://toast",

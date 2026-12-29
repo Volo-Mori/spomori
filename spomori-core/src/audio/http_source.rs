@@ -907,6 +907,21 @@ impl Read for HttpRangeMediaSource {
             return Ok(0);
         }
 
+        // Continuously keep the next steady batch pipelined ahead of Symphonia's read cursor
+        // so chunk boundaries (incl. ~1 MiB / ~60s) never block the decode thread on HTTP RTT.
+        let next_ahead = (chunk_idx / STEADY_CHUNKS + 1) * STEADY_CHUNKS;
+        if chunk_idx.is_multiple_of(STEADY_CHUNKS) && (total == 0 || (next_ahead as u64 * CHUNK_SIZE) < total) {
+            let need_ahead = {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                !st.promoted
+                    && !st.full_response_eof
+                    && (next_ahead >= st.chunks_done.len() || !st.chunks_done[next_ahead])
+            };
+            if need_ahead {
+                self.spawn_read_ahead(next_ahead, STEADY_CHUNKS);
+            }
+        }
+
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let total_now = st.content_length;
         if total_now > 0 && self.cursor >= total_now {
@@ -935,6 +950,31 @@ impl Read for HttpRangeMediaSource {
             .ok_or_else(|| std::io::Error::other("range file handle missing"))?;
         f.seek(SeekFrom::Start(self.cursor))?;
         let n = f.read(&mut buf[..to_read])?;
+        if n == 0 && total_now > 0 && self.cursor < total_now {
+            // Never return a premature Ok(0) EOF to Symphonia before reaching content_length.
+            if chunk_idx < st.chunks_done.len() {
+                st.chunks_done[chunk_idx] = false;
+            }
+            drop(st);
+            if !self.ensure_chunk(chunk_idx)? {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!("short file read at {} < {}", self.cursor, total_now),
+                ));
+            }
+            let mut st2 = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let f2 = self.ensure_open_file(&mut st2)?;
+            f2.seek(SeekFrom::Start(self.cursor))?;
+            let n2 = f2.read(&mut buf[..to_read])?;
+            if n2 == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!("persistent short read at {} < {}", self.cursor, total_now),
+                ));
+            }
+            self.cursor += n2 as u64;
+            return Ok(n2);
+        }
         self.cursor += n as u64;
         Ok(n)
     }
